@@ -35,8 +35,9 @@ sbot doctor          # 只读，不需要守护进程；有 ERROR 时退出码�
 | `version`、`pid`、`uptime_secs` | 版本、进程、已运行秒数 | `uptime_secs` 总是很小：进程在反复崩溃重启，看日志 |
 | `home`、`config_path` | 这个守护进程服务的目录与配置 | 不是你以为的那个：连到别的实例上了 |
 | `agent.state` | `running` / `starting` / `waiting_for_napcat` / `no_provider` | 后两个见下面 |
-| `napcat.connected` | WebSocket 此刻是否连着 | `false`：没连上或断了，它一直在重试 |
-| `agent.self_id` | 登录的 QQ 号 | `null`：agent 还没建起来 |
+| `napcat.enabled` | 是否接 QQ（`[napcat].enabled`） | `false`：有意不接 QQ，下面两项也就是 `false` / `null`，不是故障 |
+| `napcat.connected` | WebSocket 此刻是否连着 | `false`（而 `enabled` 是 `true`）：没连上或断了，它一直在重试 |
+| `agent.self_id` | 登录的 QQ 号 | `null`：agent 还没建起来，或者不接 QQ |
 | `ai_enabled` | 是否允许模型调用 | `false`：有人执行过 `sbot ai stop`（只在内存里，重启就恢复） |
 | `estop` | 是否暂停新回合 | `true`：有人执行过 `sbot pause`，或 `ESTOP` 文件存在 |
 | `hold` | 安全闸是否熔断 | `true`：所有 QQ 动作被拒绝，见“hold” |
@@ -51,7 +52,7 @@ sbot doctor          # 只读，不需要守护进程；有 ERROR 时退出码�
 
 `agent.state` 不是 `running` 时：
 
-- `waiting_for_napcat`：NapCat 没开、QQ 没登录、`[napcat].url` 或 token 不对；日志里的
+- `waiting_for_napcat`（只在接 QQ 时出现）：NapCat 没开、QQ 没登录、`[napcat].url` 或 token 不对；日志里的
   `waiting for NapCat` 一行带着具体原因。这段时间 agent 还没建起来，`sbot chat` 返回
   `not_ready`。守护进程一直重试，NapCat 恢复后自己接上，不需要重启 sbot。
 - `no_provider`：主模型用不了——不在模型清单里，或 `auth.json` 里没有它的 key。`doctor`

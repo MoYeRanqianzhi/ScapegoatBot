@@ -132,7 +132,8 @@ agent 不直接接触宿主文件系统。它看到一个 POSIX 风格的虚拟�
 `external_read` 从外部读、`external_write` 对外产生后果）、`requires_owner_intent`、`destructive`。
 hold、发送范围、主人保护、子代理限制都按这些属性与“谁来执行”判断。现有的命名空间：
 
-- `napcat.*`：经 NapCat 执行的 QQ 操作。hold 期间全部拒绝。
+- `napcat.*`：经 NapCat 执行的 QQ 操作。hold 期间全部拒绝。不接 QQ（`[napcat].enabled = false`）时
+  这个命名空间不存在：`api.list` 里没有，调用就是 `unknown_action`。
 - `native.*`：sbot 进程自己执行的动作（图片处理、下载），hold 期间照常可用。下载会访问外网
   （`reach = external_read`），图片处理读写 VFS 并读取本机字体。
   - `native.media.image.*`（sbot 自己执行 → 媒体 → 图片）：`info`、`transform`（裁剪/任意角度

@@ -1,7 +1,8 @@
 # ScapegoatBot 0.2
 
 一个 QQ Agent：代替主人、像真人一样回复消息。守护进程通过 NapCat（OneBot 11）收发
-QQ 消息，用可配置的 LLM 生成回复，并把所有状态集中在本机 `~/.sbot`。
+QQ 消息，用可配置的 LLM 生成回复，并把所有状态集中在本机 `~/.sbot`。也可以不接 QQ
+（`[napcat].enabled = false`），只作为本机助手：经 `sbot chat --wait` 对话，定时器与适配器照常工作。
 
 > 0.2 是完全重写的版本，旧的 0.1 代码与数据都没有迁移。
 > 说明书在二进制里，与它同一个版本：`sbot docs` 列出全部，`sbot docs sbot` 从头讲起。同一份内容在
@@ -41,7 +42,7 @@ QQ 消息，用可配置的 LLM 生成回复，并把所有状态集中在本机
 
 ## 快速开始
 
-前置：NapCatQQ（OneBot 11 WebSocket）、一个兼容的 LLM API。
+前置：一个兼容的 LLM API；接 QQ 还要 NapCatQQ（OneBot 11 WebSocket）。
 
 预编译版本在 [Releases](https://github.com/MoYeRanqianzhi/ScapegoatBot/releases)：Linux（glibc 与
 全静态的 musl）、Windows、macOS，x86_64 与 aarch64 都有，解开就能用；该下哪个文件见
@@ -121,7 +122,7 @@ url = "ws://127.0.0.1:3001"
 | `sbot stop` / `restart` | 停止 / 重启 |
 | `sbot status` | 运行状态、模型、hold、用量 |
 | `sbot ai start\|stop` | 只控制 LLM 调用；消息接收与存储不中断 |
-| `sbot chat "<text>" [--wait] [--scope group:<gid>\|private:<qq>]` | 从控制通道给 agent 一句话；`--wait` 等回合结束并打印它的回答，`--scope` 指明针对的会话 |
+| `sbot chat "<text>" [--wait] [--scope group:<gid>\|private:<qq>]` | 从控制通道给 agent 一句话；`--wait` 等回合结束并打印它的回答，`--scope` 指明针对的 QQ 会话 |
 | `sbot pause` / `resume` | 写 / 删除 `ESTOP`，暂停新回合 |
 | `sbot security status\|resume` | 查看 hold 与最近安全事件 / 重新过闸 |
 | `sbot gate pending\|approve\|reject` | `approve` 模式的待确认动作与裁决 |

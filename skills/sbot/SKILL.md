@@ -1,15 +1,18 @@
 ---
 name: sbot
-description: Entry point for working with ScapegoatBot (the `sbot` binary), a QQ agent that replies on its owner's behalf through NapCat. Use this first whenever a task mentions sbot, ScapegoatBot, a QQ bot or agent on NapCat / OneBot 11, `~/.sbot`, `SBOT_HOME` or `sbot.toml` — it shows how to find out what state an installation is in and which sbot skill (deploy, use, operate, adapters) covers the task at hand.
+description: Entry point for working with ScapegoatBot (the `sbot` binary), a QQ agent that replies on its owner's behalf through NapCat (NapCat can also be turned off, leaving a local assistant reached through `sbot chat`). Use this first whenever a task mentions sbot, ScapegoatBot, a QQ bot or agent on NapCat / OneBot 11, `~/.sbot`, `SBOT_HOME` or `sbot.toml` — it shows how to find out what state an installation is in and which sbot skill (deploy, use, operate, adapters) covers the task at hand.
 ---
 
 # sbot：从哪里开始
 
 ScapegoatBot 是一个跑在本机的 QQ agent：它经 NapCat（OneBot 11 WebSocket）连上一个 QQ
 账号，用你配置的大模型，代替主人（或作为独立账号）在群里和私聊里回复。可执行文件叫
-`sbot`，全部状态在 `~/.sbot`（环境变量 `SBOT_HOME` 可以换位置）。
+`sbot`，全部状态在 `~/.sbot`（环境变量 `SBOT_HOME` 可以换位置）。也可以不接 QQ
+（`[napcat].enabled = false`）：那时它是一个本机助手，主人经 `sbot chat` 跟它说话，定时器与
+适配器照常工作。
 
-它是无人值守的：启动之后主人只通过 QQ 与它交互，不会有人守在主机上。你做的每一步部署和
+它是无人值守的：启动之后主人只通过 QQ（不接 QQ 时是 `sbot chat`）与它交互，不会有人守在
+主机上。你做的每一步部署和
 运维都要按这个前提来——凡是“出了问题得有人上机器敲命令才能恢复”的状态，都等于停机。
 
 ## 这些文档跟着二进制走
@@ -45,12 +48,13 @@ sbot doctor          # 只读自检：配置、凭据、密钥、数据库；守
   | `agent.state` | 含义 |
   |---------------|------|
   | `running` | agent 在工作 |
-  | `waiting_for_napcat` | 守护进程在，但还没连上 NapCat，或 NapCat 里没有登录 QQ；它会一直重试 |
+  | `waiting_for_napcat` | 守护进程在，但还没连上 NapCat，或 NapCat 里没有登录 QQ；它会一直重试。`[napcat].enabled = false` 时不会出现 |
   | `starting` | 刚连上，正在建 agent；过几秒再看 |
   | `no_provider` | 主模型用不了（清单里没有，或缺凭据）；改好配置后重启 |
 
-  再看 `napcat.connected`（此刻是否连着）、`agent.self_id`（登录的 QQ）、`hold`、`estop`、
-  `ai_enabled`，配了适配器时还有 `agent.adapters`。每个字段的含义在 `sbot-operate`。
+  再看 `napcat.enabled`（`false` = 有意不接 QQ）、`napcat.connected`（此刻是否连着）、
+  `agent.self_id`（登录的 QQ）、`hold`、`estop`、`ai_enabled`，配了适配器时还有
+  `agent.adapters`。每个字段的含义在 `sbot-operate`。
 
 ## 该读哪一个
 

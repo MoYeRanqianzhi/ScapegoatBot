@@ -35,6 +35,12 @@
 
 ### 新增
 
+- 可以不接 QQ：`[napcat].enabled = false`（默认 `true`，已有配置不用改）。这时不连 NapCat、
+  不等登录，agent 直接建起来，是一个本机助手：主人经 `sbot chat --wait` 和它说话，定时器、
+  `stream` / `internal` monitor 与适配器照常工作。`napcat.*` 动作不存在，静态提示词换成一份不讲
+  QQ 的版本；启用的 `qq` 源 monitor 是配置错误，内置唤醒预设不装；`sbot chat --scope` 被拒绝；
+  `[agent].mode`、`owner_qq`、`master` 不起作用。`sbot status` 的 `napcat` 多了 `enabled`。见
+  `sbot docs sbot-deploy` 的“不接 QQ 的实例”。
 - 适配器：给 agent 加自己的动作。在 `sbot.toml` 里用 `[[adapters]]` 配置宿主机上的一个程序，
   sbot 启动它、经 stdin/stdout 说 JSON 行（协议 v1：`describe` 与 `call`），它报告的动作出现在
   `API` 里，名字是 `<适配器名>.<动作>`（`api.list` 里 `category` 为 `adapter`，另有 `adapters`
@@ -70,6 +76,9 @@
 
 ### 修复
 
+- 运行着 MCP 服务器（或适配器）时，`sbot stop` 之后守护进程在 Windows 上不再卡住不退出。以前
+  日志已经写了 `sbot stopped`，进程却一直挂着：子进程没有被结束，而 Windows 上读它管道的线程
+  会挡住进程退出。现在停止时先主动结束这些子进程（所有平台都是），每个最多等 2 秒。
 - 消息目录（`data/messages/`）里出现不是 `.jsonl` 的文件时，不再每次启动都重建消息索引。
   以前启动时把目录下的任何文件都算成消息文件：系统或编辑器留下一个 `.DS_Store`、备份文件，
   磁盘上的文件数就永远比索引多一个，每次启动都判定索引过期、把全部历史重读一遍；

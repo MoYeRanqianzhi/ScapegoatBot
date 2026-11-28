@@ -8,6 +8,10 @@ description: Day-to-day use of a running ScapegoatBot (`sbot`) - the full comman
 前提：守护进程在跑，`sbot status` 里 `agent.state` 是 `running`。不是的话先读
 `sbot docs sbot-deploy`（没装好）或 `sbot docs sbot-operate`（装好了但不对）。
 
+不接 QQ 的实例（`sbot status` 里 `napcat.enabled` 是 `false`）：下面讲 QQ 消息、审批确认码、
+`--scope` 的部分都不适用；和它说话只有 `sbot chat --wait`，让它主动做事靠定时器 monitor 与
+适配器。
+
 参考文件：
 
 - `sbot docs sbot-use persona-memory`：人设、`/AGENTS.md`、`/USER.md`、记忆与技能怎么写；
@@ -24,7 +28,7 @@ description: Day-to-day use of a running ScapegoatBot (`sbot`) - the full comman
 | `sbot restart` | 停止后自己拉起一个脱离终端的新进程；由服务管理器托管时不要用，见 `sbot docs sbot-deploy` |
 | `sbot status` | 运行状态，一份 JSON |
 | `sbot ai start` / `stop` | 只控制模型调用；消息接收与存储不中断 |
-| `sbot chat "<text>" [--wait] [--scope group:<gid>\|private:<qq>]` | 经控制通道给 agent 一句主人的指令。不加 `--wait` 时在后台开始一个回合、立刻返回；加了就等回合结束并打印它的回答。`--scope` 告诉它这句话针对哪个会话 |
+| `sbot chat "<text>" [--wait] [--scope group:<gid>\|private:<qq>]` | 经控制通道给 agent 一句主人的指令。不加 `--wait` 时在后台开始一个回合、立刻返回；加了就等回合结束并打印它的回答。`--scope` 告诉它这句话针对哪个 QQ 会话（不接 QQ 时会被拒绝） |
 | `sbot pause` / `resume` | 写 / 删 `ESTOP`，暂停或恢复新回合 |
 | `sbot security status` | hold 状态与最近的安全事件 |
 | `sbot security resume` | 让 agent 用当前上下文重新过闸，尝试解除 hold |
@@ -43,7 +47,7 @@ description: Day-to-day use of a running ScapegoatBot (`sbot`) - the full comman
 
 ## 消息进来之后发生什么
 
-理解这一段，才知道它“为什么没回”：
+（只适用于接了 QQ 的实例。）理解这一段，才知道它“为什么没回”：
 
 1. NapCat 的事件到达，`[filter]` 先做准入判断，被拒收的直接丢弃、不存盘，只在
    `sbot status` 的 `agent.filtered_messages` 里计一次数；

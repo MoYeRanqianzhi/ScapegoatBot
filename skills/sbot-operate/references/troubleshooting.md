@@ -31,6 +31,9 @@ sbot doctor          # 只读检查配置、凭据、密钥、数据库与索引
 
 ## NapCat 连不上
 
+（`[napcat].enabled = false` 的实例不连 NapCat，不会遇到这一节；`sbot status` 里
+`napcat.enabled` 是 `false` 就是这种实例。）
+
 `sbot status` 的 `agent.state` 是 `waiting_for_napcat`，日志反复出现：
 
 ```text
@@ -186,6 +189,9 @@ sbot resume          # 删除 ESTOP
 | `wrong_instance` | 连上的是另一个实例（两个实例用了同一个 `[ipc].name`）；守护进程会说明它服务的是哪个目录 |
 | `not_ready` | agent 还没建起来（在等 NapCat，或主模型不可用） |
 | `ai_stopped` | 有人执行过 `sbot ai stop`；先 `sbot ai start` |
+| `bad_request`：`--scope needs [napcat].enabled = true` | 这个实例不接 QQ，`--scope` 指的 QQ 会话不存在；去掉 `--scope` |
+| `turn_failed` | `sbot chat --wait` 等的回合失败了，后面跟着原因（多半是模型的 key、地址或限流）；守护进程日志里同时有 `control turn failed` |
+| `the daemon did not wait for the turn; it is probably older than this sbot, restart it. …` | 升级了二进制但守护进程还是旧版本，它不认识 `--wait`：输入已经接受，回合在后台照常跑；重启守护进程后再用 `--wait` |
 | `protocol_version` | `sbot` 命令与守护进程不是同一个版本：升级了二进制但没重启守护进程 |
 
 Unix 下套接字在 `$XDG_RUNTIME_DIR/<name>.sock`，守护进程没有这个变量时在

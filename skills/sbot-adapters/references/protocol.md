@@ -124,8 +124,9 @@
   `sbot docs sbot-adapters` 的写作要点）。
 - 重启后用**新的**描述授权：动作的属性变了，按新属性检查；动作没了，调用就是
   `unknown_action`。描述有变化时日志里有一条 `adapter description changed after restart`。
-- sbot 停止时，适配器进程会被直接结束，或者 stdin 读到 EOF（这时应当退出）；不发任何通知。
-  sbot 只结束适配器进程本身，它另起的进程不归 sbot 管（服务管理器可能会一并结束它们）。
+- sbot 停止时直接结束适配器进程（不发任何通知，最多等它 2 秒退出）；sbot 自己异常退出时，
+  适配器的 stdin 会读到 EOF，这时应当退出。sbot 只结束适配器进程本身，它另起的进程不归 sbot
+  管（服务管理器可能会一并结束它们）。
 
 ## 模型看到什么
 

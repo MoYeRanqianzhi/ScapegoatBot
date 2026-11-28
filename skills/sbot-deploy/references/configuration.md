@@ -67,7 +67,8 @@ SBOT__AGENT__MAX_STEPS=32
 | `retry_attempts` / `retry_base_ms` / `retry_max_ms` | 3 / 400 / 30000 | provider 重试次数、基础间隔、上限 |
 | `retry_mode` | `stepped` | `stepped` 阶梯退避（base、2×base…封顶 max）；`fixed` 固定 base |
 
-`mode` 启动时固定，修改需重启。
+`mode` 启动时固定，修改需重启。不接 QQ（`[napcat].enabled = false`）时 `mode`、`owner_qq`、
+`master` 都不起作用，`companion` 也不要求填 `owner_qq`。
 
 #### 主人的消息
 
@@ -88,9 +89,16 @@ SBOT__AGENT__MAX_STEPS=32
 
 | 键 | 默认 | 说明 |
 |----|------|------|
-| `url` | `ws://127.0.0.1:3001` | OneBot 11 WebSocket 地址 |
+| `enabled` | `true` | `false` = 不接 QQ：不连 NapCat、不等登录，agent 直接建起来，只经控制通道（`sbot chat`）、monitor 与适配器工作。改了要重启 |
+| `url` | `ws://127.0.0.1:3001` | OneBot 11 WebSocket 地址；`enabled = false` 时不用 |
 
 access token 在 `auth.json`，不在这里。
+
+`enabled = false` 时还有这些变化：`napcat.*` 动作不存在；agent 的静态提示词换成不讲 QQ 的
+版本；启用的 `qq` 源 monitor 是配置错误（`monitor[<i>].source.qq: needs [napcat].enabled = true`），
+内置唤醒预设不安装；`sbot chat --scope` 被拒绝；只有 `sbot chat` 的回合带 owner intent。
+`sbot status` 里 `napcat.enabled` 为 `false`、`agent.self_id` 为 `null`。完整说明：
+`sbot docs sbot-deploy` 的“不接 QQ 的实例”。
 
 ### `[ipc]`
 
@@ -247,7 +255,7 @@ deliver = { to = "main", as = "event", batch_window_ms = 200 }
 lifecycle = { idle_only = false, max_events = 1000 }
 ```
 
-`source` 四选一：`qq` / `timer` / `stream` / `internal`。
+`source` 四选一：`qq` / `timer` / `stream` / `internal`。`qq` 源要接着 QQ（`[napcat].enabled = true`，默认）。
 
 `qq` 源的 `event.type`：消息是 `message`；QQ 通知是 `notice:<种类>`（例如拍一拍、撤回、进群）；
 好友 / 加群请求是 `request:<种类>`。具体的种类名就是 NapCat 上报的名字，可以先让 agent 读
@@ -319,6 +327,8 @@ lifecycle = { idle_only = false, max_events = 1000 }
 |------|------|------|
 | `wake-on-mention` | 别人发的、@ 了本账号（或 @全体成员）的消息 | 交给会话队列，跑一个普通会话回合 |
 | `wake-on-owner` | `owner_qq` 的消息（含 stand_in 下主人手打的，见上文“主人的消息”）；没有配置主人时没有这个预设 | 同上 |
+
+不接 QQ（`[napcat].enabled = false`）时两个预设都不安装。
 
 拍一拍、撤回等 QQ notice，以及好友/群请求、带 `group_id`/`user_id` 的未知事件，
 都会以 `[poke]` / `[recall]` / `[request]` / `[unknown]` 伪消息写入 inbox；

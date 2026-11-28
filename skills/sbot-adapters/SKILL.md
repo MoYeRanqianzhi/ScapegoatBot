@@ -151,7 +151,7 @@ env = { HOME_API_TOKEN = "..." }              # 可选；agent 只看得到键�
 
 ### 4. 重启 sbot 并确认
 
-适配器在 agent 建起来的时候启动（连上 NapCat、`agent.state` 变成 `running` 之前）。配置的
+适配器在 agent 建起来的时候启动（`agent.state` 变成 `running` 之前；接 QQ 时要先等 NapCat 登录）。配置的
 任何改动、适配器脚本本身的改动，都要重启 sbot 才生效：有服务管理器就用它重启（例如
 `systemctl restart sbot`），前台跑的就 `Ctrl-C` 再 `sbot start`。
 

@@ -1,12 +1,15 @@
 ---
 name: sbot-deploy
-description: Install and bring up ScapegoatBot (`sbot`) from nothing to a QQ agent that answers - pick the right release file for the platform and CPU, connect NapCat (OneBot 11 WebSocket), fill in credentials, first start, verify, hand it to a service manager with automatic restart, upgrade, run a second instance, move to another machine. Use whenever sbot is not installed yet, has never started successfully, or needs to be upgraded, duplicated or relocated - including when the request only says "set up the QQ bot" or "deploy ScapegoatBot".
+description: Install and bring up ScapegoatBot (`sbot`) from nothing to a QQ agent that answers (or, with NapCat turned off, a local assistant reached through `sbot chat`) - pick the right release file for the platform and CPU, connect NapCat (OneBot 11 WebSocket), fill in credentials, first start, verify, hand it to a service manager with automatic restart, upgrade, run a second instance, move to another machine. Use whenever sbot is not installed yet, has never started successfully, or needs to be upgraded, duplicated or relocated - including when the request only says "set up the QQ bot" or "deploy ScapegoatBot".
 ---
 
 # 部署 sbot
 
 目标状态：`sbot status` 里 `agent.state` 是 `running`、`napcat.connected` 是 `true`，守护进程由
 服务管理器看着、挂了会被自动拉起。下面按顺序做；每一步后面都写了怎么确认它成了。
+
+不接 QQ、只把它当本机助手用（经 `sbot chat` 说话，定时器与适配器照常可用）也可以：跳过第 2
+步，按下面“不接 QQ 的实例”配置，其余步骤照做。
 
 配置项的完整说明不在这里：`sbot docs sbot-deploy configuration`；带注释的完整样例：
 `sbot docs sbot-deploy sbot.example.toml`。
@@ -16,7 +19,7 @@ description: Install and bring up ScapegoatBot (`sbot`) from nothing to a QQ age
 | 依赖 | 说明 |
 |------|------|
 | 一个 `sbot` 可执行文件 | 下载预编译版本，或从源码构建（Rust 1.89+） |
-| NapCatQQ | 已登录要用的 QQ 号，开着 OneBot 11 的 **WebSocket 服务器** |
+| NapCatQQ | 已登录要用的 QQ 号，开着 OneBot 11 的 **WebSocket 服务器**；不接 QQ 时不需要 |
 | 一个大模型 API | Anthropic Messages、OpenAI Chat Completions 或 OpenAI Responses 兼容的端点与 key |
 
 不需要 Node、Python 或数据库服务：全部状态在 `~/.sbot`（环境变量 `SBOT_HOME` 可以换位置），
@@ -81,7 +84,7 @@ sbot start
 
 `start` 是前台进程，`Ctrl-C` 停止。第一次启动会建好 `~/.sbot/`：写一份默认的 `sbot.toml`
 （已经有就不动）、生成主密钥 `key`（权限 0600）、建数据库并跑迁移、往 agent 的虚拟文件系统
-里写入初始文件。然后它会一直等 NapCat。
+里写入初始文件。然后它会一直等 NapCat（`[napcat].enabled = false` 时不等，直接建 agent）。
 
 另开一个终端，写两份文件。`~/.sbot/sbot.toml` 最小可用的内容：
 
@@ -123,8 +126,8 @@ sbot status
 | 字段 | 期望 | 不对的时候 |
 |------|------|-----------|
 | `agent.state` | `running` | `waiting_for_napcat`：NapCat 没开、QQ 没登录或地址 / token 不对，它会一直重试，日志每次写一条 `waiting for NapCat`；`no_provider`：模型不在清单里或缺 key，改好后重启 |
-| `napcat.connected` | `true` | 同上 |
-| `agent.self_id` | 登录的 QQ 号 | `null` 说明 agent 还没建起来 |
+| `napcat.connected` | `true` | 同上；不接 QQ 时 `napcat.enabled` 是 `false`，这一项也是 `false`，不算故障 |
+| `agent.self_id` | 登录的 QQ 号 | `null` 说明 agent 还没建起来；不接 QQ 时总是 `null` |
 | `hold`、`estop` | `false` | 见 `sbot docs sbot-operate` |
 | `agent.adapters` | 配了适配器时每个都是 `ready` | 见 `sbot docs sbot-adapters`；没配时是 `[]` |
 
@@ -138,11 +141,37 @@ sbot chat --wait "Reply with exactly: live-ok"
 都通了。失败时命令报错，后面跟着原因（多半是 key 或地址不对）；守护进程的日志里同时有一条
 `control turn failed`。
 
-再走一次真实的 QQ 路径：在一个它在的群里，用别的号 @ 它。默认只有两种消息会唤醒它——
+接了 QQ 的话，再走一次真实的 QQ 路径：在一个它在的群里，用别的号 @ 它。默认只有两种消息会唤醒它——
 @ 本账号（含 @全体）的消息，以及主人发来的消息；**别人发来的私聊只进收件箱，不会触发
 回复**，拿它来验证会以为没部署好。日志里出现 `turn completed` 就是整条链路通了。
 
 `sbot doctor` 可以随时跑：只读地检查配置、凭据、密钥与数据库，守护进程没在跑也能用。
+
+## 不接 QQ 的实例
+
+`sbot.toml` 里写：
+
+```toml
+[napcat]
+enabled = false
+```
+
+（`url` 可以留着，不会被用到。）`auth.json` 只需要模型的 key。重启后：
+
+- 不建 NapCat 连接、不等登录，`agent.state` 从 `starting` 直接到 `running`；日志有一条
+  `NapCat is disabled; the agent runs without a chat channel`。`sbot status` 里
+  `napcat.enabled` 是 `false`，`agent.self_id` 是 `null`；
+- 和它说话只有控制通道：`sbot chat --wait "…"` 打印它的回答。`--scope` 指的是 QQ 会话，这时
+  会被拒绝（`--scope needs [napcat].enabled = true`）；
+- 唤醒它的是你、定时器与其它 monitor（`timer` / `stream` / `internal`）。启用的 `qq` 源 monitor
+  是配置错误（`monitor[<i>].source.qq: needs [napcat].enabled = true`），`enabled = false` 的不算；
+  内置的 `wake-on-mention` / `wake-on-owner` 不安装；
+- `napcat.*` 动作不存在，agent 的提示词换成一份不讲 QQ 的版本；适配器照常启动、照常可用，
+  想让它能通知你，就给它一个发通知的适配器（`sbot docs sbot-adapters`）；
+- `[agent].mode`、`owner_qq`、`master` 不起作用，`companion` 也不要求填 `owner_qq`。只有
+  `sbot chat` 的回合带 owner intent。
+
+要接回 QQ：删掉 `enabled = false`（默认是 `true`），按第 2 步接好 NapCat，重启。
 
 ## 5. 交给服务管理器，并且要配自动重启
 
