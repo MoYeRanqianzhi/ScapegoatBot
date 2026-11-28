@@ -37,6 +37,9 @@
   阈值时，回合等它而不是再发一次请求；准备期间上下文被清空、隔离或改动过时，那份摘要作废。
   `[security].check_on_compaction` 的检查在装上之前、对装上时的完整上下文做（后台不检查）。
   新键有默认值，已有配置不用改。
+- 每个 `API` action 自带属性，`api.list` 的每一项与 `api.help` 多了 `reach`（`internal` /
+  `external_read` / `external_write`）。hold、发送与读取范围、子代理限制都按属性判断，不再看
+  名字的前缀：前缀只是命名空间（行为不变；这是接入自定义 action 的前提）。
 - `api.list` 的每一项多了 `requires_owner_intent` 与 `destructive`，`api.help` 多了
   `destructive` 与 `target_field`：agent 挑动作时就能看出哪些要主人的意图、哪些是破坏性的
   （目标是主人或通知账号时恒拒绝），不必撞上拒绝才知道。

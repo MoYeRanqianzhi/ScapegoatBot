@@ -127,10 +127,14 @@ agent 不直接接触宿主文件系统。它看到一个 POSIX 风格的虚拟�
 | `Agent` | 生成/续聊/查询/等待子代理（`[swarm].enabled = false` 时没有这个工具） |
 | `MCP` | 调用已连接的 MCP 服务器工具（`[mcp].enabled = true` 时才有） |
 
-`API` 的 action 名是分层的，第一段说明效果落在哪里：
+`API` 的 action 名是分层的命名空间，方便区分；名字本身不决定权限。每个 action 自带属性，
+`api.list` 的每一项与 `api.help` 都会给出：`reach`（`internal` 只动本机与 agent 自己的状态、
+`external_read` 从外部读、`external_write` 对外产生后果）、`requires_owner_intent`、`destructive`。
+hold、发送范围、主人保护、子代理限制都按这些属性与“谁来执行”判断。现有的命名空间：
 
-- `napcat.*`：QQ 操作，唯一会被别人看到的动作。hold 期间全部拒绝。
-- `local.*`：只读写 VFS 的本地工具，hold 期间照常可用。
+- `napcat.*`：经 NapCat 执行的 QQ 操作，唯一会被别人看到的动作。hold 期间全部拒绝。
+- `local.*`：sbot 进程自己执行的动作（图片处理、下载），hold 期间照常可用。下载会访问外网
+  （`reach = external_read`），图片处理读写 VFS 并读取本机字体。
   - `local.media.image.*`（本地工具 → 媒体 → 图片）：`info`、`transform`（裁剪/任意角度
     旋转/缩放/缩略）、`convert`（PNG/JPEG/WebP，quality 只作用于 JPEG）、`text`（字体、
     位置、颜色、透明度）、`fonts`（列出系统字体）。不内置字体，`text` 使用系统安装的字体，
@@ -145,7 +149,7 @@ agent 不直接接触宿主文件系统。它看到一个 POSIX 风格的虚拟�
 - `agent.*`：`status`、`resume`、`quarantine`、`compact`、`clear_context`。只有主代理能用
   （上下文与 hold 属于主代理，子代理调用会被拒绝）。
 - `api.*`：`list`（`namespace` 按层级前缀过滤，如 `local.media`；另有分类/关键词/分页）、
-  `help`（单个 action 的 schema）。
+  `help`（单个 action 的 schema、属性与示例）。
 
 `Read` 读取 VFS 图片时会把图片作为 tool result 的 image attachment 交给 provider。
 `local.media.image.*` 的结果只是一段 JSON（输出文件的路径与尺寸），要看处理后的图片再

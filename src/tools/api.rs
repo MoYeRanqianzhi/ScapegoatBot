@@ -265,14 +265,15 @@ impl Tool for ApiTool {
 
     fn description(&self) -> &'static str {
         "Perform a registered action. `params` must match that action's schema; undeclared \
-         params are rejected. Action names are hierarchical, and the first segment says where \
-         the effect lands:\n\n\
+         params are rejected. Action names are namespaces that keep related actions together; \
+         what an action may do is in its attributes, which api.list and api.help show: `reach` \
+         (internal, external_read, external_write), requires_owner_intent and destructive.\n\n\
          napcat.* — QQ operations: the only actions anyone else can see. Message segments use \
          the array form, for example \
          [{\"type\":\"reply\",\"data\":{\"id\":98765}},{\"type\":\"text\",\"data\":{\"text\":\"hello\"}}]. \
          Do not write CQ codes. Media segments take `file`: a VFS path, a public http(s) URL, or \
          base64:// data. During a hold every napcat.* call returns `Disabled during hold`.\n\n\
-         local.* — local tools that only touch the VFS. local.media.image.* inspects, transforms, \
+         local.* — actions sbot runs itself. local.media.image.* inspects, transforms, \
          re-encodes and draws text on images (system fonts only). local.net.download saves an \
          http(s) URL into the VFS (public hosts only).\n\n\
          agent.* — operations on yourself; these never reach QQ and are always available to the \

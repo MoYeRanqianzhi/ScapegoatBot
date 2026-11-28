@@ -50,7 +50,6 @@ CHANGELOG；Codex 写代码与测试、跑检查，并且边做边把决定记�
 - [ ] **命名与可扩展性，A – E 全做**（用户选“按设计稿全做”）。设计、每步的边界与验证方式在
       [`plan/2026-11-17-channels-and-custom-actions.md`](plan/2026-11-17-channels-and-custom-actions.md)。
       每一步单独提交、单独验证；每一步都同步改 `skills/`，C 另加讲适配器的 skill。
-  - [ ] A 属性代替前缀（纯重构，先加“属性与旧前缀规则等价”的测试）
   - [ ] B `local.*` → `native.*`（不保留旧名）
   - [ ] C 适配器进程提供自定义 action + 对应的 skill 与示例
   - [ ] D `[napcat].enabled = false`
