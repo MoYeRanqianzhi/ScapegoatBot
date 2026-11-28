@@ -51,11 +51,11 @@ fn default_config_passes_shape_validation() {
 fn documented_configs_are_valid() {
     // README 与部署 skill 里的 toml 代码块必须真的能用：直接从文档里抽出来测，不再维护一份
     // 内联副本（副本会和文档各自漂移）。每份文档的第一个代码块是“最小配置”，必须独立通过
-    // 校验；后面的代码块是往配置里加的片段，接在最小配置后面也必须通过——配置是严格
-    // schema，文档里写错一个键名，照着做的人就启动不了。
+    // 校验；后面的代码块是对配置的改动，合进最小配置之后也必须通过（合并规则见
+    // `merge_into`）——配置是严格 schema，文档里写错一个键名，照着做的人就启动不了。
     let models = ModelsFile::embedded().expect("default models");
     // 代码块的数量写死：数量变了说明文档结构变了，上面的假设要跟着核对。
-    for (doc, expected) in [("README.md", 1), ("skills/sbot-deploy/SKILL.md", 2)] {
+    for (doc, expected) in [("README.md", 1), ("skills/sbot-deploy/SKILL.md", 3)] {
         let text = std::fs::read_to_string(doc).unwrap();
         let blocks = toml_blocks(&text);
         assert_eq!(
@@ -68,7 +68,12 @@ fn documented_configs_are_valid() {
             let source = if index == 0 {
                 minimal.clone()
             } else {
-                format!("{minimal}\n{block}")
+                let mut document: toml_edit::DocumentMut = minimal.parse().unwrap();
+                let patch: toml_edit::DocumentMut = block.parse().unwrap_or_else(|error| {
+                    panic!("{doc}: toml block {index} does not parse: {error}")
+                });
+                merge_into(document.as_table_mut(), patch.as_table());
+                document.to_string()
             };
             let config: SbotConfig = toml::from_str(&source).unwrap_or_else(|error| {
                 panic!("{doc}: toml block {index} does not parse: {error}")
@@ -79,6 +84,30 @@ fn documented_configs_are_valid() {
             config
                 .validate_with_models(&models)
                 .unwrap_or_else(|errors| panic!("{doc}: toml block {index} vs models:\n{errors}"));
+        }
+    }
+}
+
+/// 把文档里的一个片段合进配置，模拟照文档改文件的人：片段里的表如果配置里已经有，就逐键
+/// 改它的值（文档对已有的节说的是“改那一节的值”，第一次启动生成的文件里每一节都在，再写一个
+/// 同名的表头是 TOML 错误）；配置里没有的键、表与表数组（`[[monitor]]` 之类）加进去。
+fn merge_into(base: &mut toml_edit::Table, patch: &toml_edit::Table) {
+    for (key, item) in patch.iter() {
+        match (base.get_mut(key), item) {
+            (Some(toml_edit::Item::Table(existing)), toml_edit::Item::Table(table)) => {
+                merge_into(existing, table);
+            }
+            (
+                Some(toml_edit::Item::ArrayOfTables(existing)),
+                toml_edit::Item::ArrayOfTables(array),
+            ) => {
+                for table in array.iter() {
+                    existing.push(table.clone());
+                }
+            }
+            _ => {
+                base.insert(key, item.clone());
+            }
         }
     }
 }
