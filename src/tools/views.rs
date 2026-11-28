@@ -759,6 +759,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn qq_message_and_inbox_paths_are_legacy_compatible() {
+        let (views, _dir) = views();
+        for (chat, id, body) in [
+            (ChatId::Group(9), 1, "nine"),
+            (ChatId::Group(10), 2, "ten"),
+            (ChatId::Private(7), 3, "private"),
+        ] {
+            views.messages.append(&day_message(chat, id, body)).unwrap();
+        }
+
+        // 根目录沿用 SQLite 的文本排序，不是按 ChatId 数值比较的顺序。
+        for (dir, paths) in [
+            (
+                "/inbox",
+                &["/inbox/group:10", "/inbox/group:9", "/inbox/private:7"][..],
+            ),
+            (
+                "/inbox/group:9",
+                &["/inbox/group:9/index.md", "/inbox/group:9/1.md"],
+            ),
+            (
+                "/inbox/private:7",
+                &["/inbox/private:7/index.md", "/inbox/private:7/3.md"],
+            ),
+            (
+                "/messages/groups/9/2026-11",
+                &["/messages/groups/9/2026-11/05.md"],
+            ),
+            (
+                "/messages/private/7/2026-11",
+                &["/messages/private/7/2026-11/05.md"],
+            ),
+        ] {
+            let listed = views.list(&target(dir)).await.unwrap();
+            assert_eq!(
+                listed
+                    .items
+                    .iter()
+                    .map(|entry| entry.path.as_str())
+                    .collect::<Vec<_>>(),
+                paths
+            );
+        }
+        for (path, header) in [
+            ("/inbox/group:9/index.md", "# Inbox: group:9\n"),
+            ("/inbox/private:7/index.md", "# Inbox: private:7\n"),
+        ] {
+            let body = text(views.read(&target(path)).await.unwrap());
+            assert!(body.starts_with(header), "{body}");
+        }
+    }
+
+    #[tokio::test]
     async fn stat_describes_dynamic_files_and_directories_without_reading() {
         let (views, _dir) = views();
         let chat = ChatId::Group(42);

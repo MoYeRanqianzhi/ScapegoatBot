@@ -718,6 +718,91 @@ mod tests {
     }
 
     #[test]
+    fn qq_archive_paths_headers_aad_and_index_are_byte_stable() {
+        let (store, dir) = store();
+        for (chat, chat_text, relative, header_fields, aad_prefix) in [
+            (
+                ChatId::Group(42),
+                "group:42",
+                "messages/groups/42/2026-10/29.jsonl",
+                r#""peer_id":42,"scope":"groups""#,
+                "message:groups:42:1:",
+            ),
+            (
+                ChatId::Private(7),
+                "private:7",
+                "messages/private/7/2026-10/29.jsonl",
+                r#""peer_id":7,"scope":"private""#,
+                "message:private:7:1:",
+            ),
+        ] {
+            let message = message(chat, 1, "legacy archive");
+            assert!(store.append(&message).unwrap());
+
+            let file = std::fs::read_to_string(dir.path().join(relative)).unwrap();
+            let mut lines = file.lines();
+            let header = lines.next().unwrap();
+            let fields: Value = serde_json::from_str(header).unwrap();
+            let created_at = fields["created_at"].as_str().unwrap();
+            let file_id = fields["file_id"].as_str().unwrap();
+            assert_eq!(
+                header,
+                format!(
+                    concat!(
+                        r#"{{"created_at":"{}","date":"2026-10-29","encryption":"xchacha20poly1305","#,
+                        r#""file_id":"{}","kind":"header",{},"v":1}}"#
+                    ),
+                    created_at, file_id, header_fields,
+                )
+            );
+            let encoded: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+            assert!(lines.next().is_none());
+            // 独立用旧 AAD 解封，避免写端与读端一起改了格式却仍能通过往返测试。
+            let payload = envelope::open(
+                &store.key,
+                "message",
+                format!("{aad_prefix}{file_id}:1").as_bytes(),
+                encoded["nonce"].as_str().unwrap(),
+                encoded["ct"].as_str().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(payload, serde_json::to_vec(&message).unwrap());
+
+            let indexed: (String, i64) = store
+                .db
+                .lock()
+                .query_row(
+                    "SELECT chat, line_no FROM messages WHERE file_path = ?1",
+                    [relative],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(indexed, (chat_text.to_owned(), 1));
+            assert_eq!(store.load(chat, 1).unwrap(), Some(message));
+        }
+    }
+
+    #[test]
+    fn qq_zero_chat_is_still_archived() {
+        let (store, dir) = plaintext_archive();
+        let chat = ChatId::Group(0);
+        let message = message(chat, 1, "zero group");
+        assert!(store.append(&message).unwrap());
+        assert!(
+            dir.path()
+                .join("messages/groups/0/2026-10/29.jsonl")
+                .is_file()
+        );
+        let key: String = store
+            .db
+            .lock()
+            .query_row("SELECT chat FROM messages", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(key, "group:0");
+        assert_eq!(store.load(chat, 1).unwrap(), Some(message));
+    }
+
+    #[test]
     fn old_archive_timestamp_line_roundtrips() {
         let (store, dir) = plaintext_archive();
         let path = dir.path().join("messages/groups/42/2026-11/28.jsonl");

@@ -825,6 +825,114 @@ mod tests {
     }
 
     #[test]
+    fn qq_chat_text_is_legacy_compatible() {
+        for (raw, displayed) in [
+            ("group:0", None),
+            ("private:0", None),
+            ("group:", None),
+            ("group:abc", None),
+            ("group:-1", None),
+            ("group:01", Some("group:1")),
+            ("group:+1", Some("group:1")),
+            ("GROUP:1", None),
+            (" group:1", None),
+            ("group:1 ", None),
+            ("group:18446744073709551616", None),
+            (
+                "group:18446744073709551615",
+                Some("group:18446744073709551615"),
+            ),
+            ("private:1", Some("private:1")),
+        ] {
+            assert_eq!(
+                ChatId::parse(raw).map(|chat| chat.to_string()).as_deref(),
+                displayed,
+                "{raw:?}"
+            );
+        }
+        assert_eq!(ChatId::Group(0).to_string(), "group:0");
+        assert_eq!(format!("{:?}", ChatId::Group(42)), "Group(42)");
+        assert_eq!(format!("{:?}", ChatId::Private(7)), "Private(7)");
+    }
+
+    #[test]
+    fn qq_chat_order_and_hash_inputs_are_legacy_compatible() {
+        use std::hash::{Hash, Hasher};
+
+        #[derive(Default)]
+        struct HashBytes(Vec<u8>);
+        impl Hasher for HashBytes {
+            fn finish(&self) -> u64 {
+                0
+            }
+
+            fn write(&mut self, bytes: &[u8]) {
+                self.0.extend_from_slice(bytes);
+            }
+        }
+
+        let mut chats = [ChatId::Private(1), ChatId::Group(10), ChatId::Group(9)];
+        chats.sort();
+        assert_eq!(
+            chats.map(|chat| chat.to_string()),
+            ["group:9", "group:10", "private:1"]
+        );
+        for (chat, tag, id) in [
+            (ChatId::Group(42), 0isize, 42u64),
+            (ChatId::Private(7), 1, 7),
+        ] {
+            let mut input = HashBytes::default();
+            chat.hash(&mut input);
+            assert_eq!(
+                input.0,
+                [tag.to_ne_bytes().as_slice(), &id.to_ne_bytes()].concat()
+            );
+        }
+    }
+
+    #[test]
+    fn qq_chat_json_is_byte_stable() {
+        for (chat, json) in [
+            (ChatId::Group(42), r#"{"kind":"group","id":42}"#),
+            (ChatId::Private(7), r#"{"kind":"private","id":7}"#),
+            (ChatId::Group(0), r#"{"kind":"group","id":0}"#),
+            (ChatId::Private(0), r#"{"kind":"private","id":0}"#),
+        ] {
+            assert_eq!(serde_json::to_string(&chat).unwrap(), json);
+            assert_eq!(serde_json::from_str::<ChatId>(json).unwrap(), chat);
+        }
+    }
+
+    #[test]
+    fn qq_archive_event_json_is_byte_stable() {
+        let message_json = concat!(
+            r#"{"message_id":1,"chat":{"kind":"group","id":42},"sender":{"qq":7,"nickname":"Alice","card":"","role":"member"},"#,
+            r#""time":"1970-01-01T00:00:00Z","segments":[{"type":"text","text":"hi"}],"reply_to":null,"is_self":false,"raw":null}"#,
+        );
+        let message: QqMessage = serde_json::from_str(message_json).unwrap();
+        assert_eq!(message.chat, ChatId::Group(42));
+        assert_eq!(serde_json::to_string(&message).unwrap(), message_json);
+        let notice_json = r#"{"kind":"poke","chat":{"kind":"private","id":7},"actor":7,"target":null,"raw":null}"#;
+        let notice: QqNotice = serde_json::from_str(notice_json).unwrap();
+        assert_eq!(notice.chat, Some(ChatId::Private(7)));
+        assert_eq!(serde_json::to_string(&notice).unwrap(), notice_json);
+
+        for (event, json) in [
+            (
+                QqEvent::Message(message),
+                format!(r#"{{"event":"message",{}"#, &message_json[1..]),
+            ),
+            (
+                QqEvent::Notice(notice),
+                format!(r#"{{"event":"notice",{}"#, &notice_json[1..]),
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&event).unwrap(), json);
+            assert_eq!(serde_json::from_str::<QqEvent>(&json).unwrap(), event);
+        }
+    }
+
+    #[test]
     fn notices_and_requests_keep_raw() {
         let notice = json!({
             "post_type": "notice",

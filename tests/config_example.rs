@@ -48,6 +48,38 @@ fn default_config_passes_shape_validation() {
 }
 
 #[test]
+fn qq_chat_scopes_and_monitor_keep_their_spelling() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("sbot.toml");
+    std::fs::write(
+        &path,
+        r#"
+[agent]
+receive_scopes = ["group:9", "private:7"]
+send_scopes = ["group:+10", "private:07"]
+
+[[monitor]]
+name = "group-nine"
+source = { qq = true }
+when = "event.type == 'message' and event.chat == 'group:9'"
+"#,
+    )
+    .unwrap();
+
+    let loaded = SbotConfig::load(path).unwrap();
+    assert_eq!(loaded.config.agent.receive_scopes, ["group:9", "private:7"]);
+    assert_eq!(loaded.config.agent.send_scopes, ["group:+10", "private:07"]);
+    let [monitor] = loaded.config.monitor.as_slice() else {
+        panic!("expected one monitor");
+    };
+    assert!(monitor.source.qq.is_some());
+    assert_eq!(
+        monitor.when.as_deref(),
+        Some("event.type == 'message' and event.chat == 'group:9'")
+    );
+}
+
+#[test]
 fn documented_configs_are_valid() {
     // README 与部署 skill 里的 toml 代码块必须真的能用：直接从文档里抽出来测，不再维护一份
     // 内联副本（副本会和文档各自漂移）。每份文档的第一个代码块是“最小配置”，必须独立通过
