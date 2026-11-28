@@ -298,22 +298,40 @@ impl Daemon {
         Err(endpoint_failures(failures))
     }
 
-    /// 等回合的请求不重放：只有尚未连上的失败才能安全地再试。
+    /// 等回合的请求不重放：连不上，或对方在执行前确认实例不符，才可以换端点。
     async fn send_waiting_chat(&self, body: RequestBody) -> Result<serde_json::Value> {
         let request = Request::new(body).for_home(&self.home);
         let mut failures = Vec::new();
+        let mut reached_other_instance = false;
         for attempt in 0..2 {
             if attempt > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             }
             for endpoint in &self.endpoints {
-                match ipc::Client::connect(endpoint).await {
-                    Ok(mut client) => {
-                        // 从开始写请求起，连接断开也不能证明回合没有执行。
-                        return into_payload(client.request(&request).await?);
+                let mut client = match ipc::Client::connect(endpoint).await {
+                    Ok(client) => client,
+                    Err(error) => {
+                        failures.push(error);
+                        continue;
                     }
-                    Err(error) => failures.push(error),
+                };
+                // 从开始写请求起，连接断开也不能证明回合没有执行。
+                let response = client.request(&request).await?;
+                let other_instance = response
+                    .error
+                    .as_ref()
+                    .is_some_and(|error| error.code == "wrong_instance");
+                match into_payload(response) {
+                    Err(error) if other_instance => {
+                        failures.push(error);
+                        reached_other_instance = true;
+                    }
+                    result => return result,
                 }
+            }
+            // 只有一次都未连上才等守护进程起来；不需要再向已拒绝的实例询问。
+            if reached_other_instance {
+                break;
             }
         }
         Err(endpoint_failures(failures))
@@ -398,7 +416,17 @@ fn print_chat_reply(
     mut stdout: impl Write,
     mut stderr: impl Write,
 ) -> Result<()> {
-    let reply = payload["reply"]
+    let Some(reply) = payload.get("reply") else {
+        // 旧守护进程会忽略 wait 并照常执行；不能把缺少正文报成提交失败。
+        let accepted = "the daemon did not wait for the turn; it is probably older than this sbot, restart it. \
+                        The input was accepted and runs in the background";
+        let id = payload["control_id"]
+            .as_i64()
+            .map(|id| format!(" (control_id {id})"))
+            .unwrap_or_default();
+        anyhow::bail!("{accepted}{id}.");
+    };
+    let reply = reply
         .as_str()
         .context("chat response is missing reply text")?;
     let reason = payload["stop_reason"]
@@ -664,12 +692,62 @@ mod tests {
         }
     }
 
+    #[test]
+    fn chat_reply_explains_that_an_older_daemon_already_accepted_the_input() {
+        for (payload, expected) in [
+            (
+                json!({"accepted": true, "control_id": 42}),
+                "the daemon did not wait for the turn; it is probably older than this sbot, restart it. The input was accepted and runs in the background (control_id 42).",
+            ),
+            (
+                json!({"accepted": true}),
+                "the daemon did not wait for the turn; it is probably older than this sbot, restart it. The input was accepted and runs in the background.",
+            ),
+        ] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let error = print_chat_reply(&payload, &mut stdout, &mut stderr).unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            assert!(stdout.is_empty());
+            assert!(stderr.is_empty());
+        }
+    }
+
     fn waiting_chat_body() -> RequestBody {
         RequestBody::Chat {
             message: "test".to_owned(),
             scope: None,
             wait: true,
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_chat_skips_an_endpoint_that_belongs_to_another_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let (stop, shutdown) = watch::channel(false);
+        let stranger = test_endpoint(dir.path(), "stranger");
+        let ours = test_endpoint(dir.path(), "ours");
+        let rejected = serve_fixed(
+            &stranger,
+            |id| Response::error(id, "wrong_instance", "this daemon serves /elsewhere"),
+            shutdown.clone(),
+        )
+        .await;
+        let accepted = serve_fixed(
+            &ours,
+            |id| Response::ok(id, json!({"reply": "here", "stop_reason": "end_turn"})),
+            shutdown,
+        )
+        .await;
+        let daemon = Daemon {
+            endpoints: vec![test_endpoint(dir.path(), "nobody"), stranger, ours],
+            home: dir.path().to_path_buf(),
+        };
+        let payload = daemon.send_waiting_chat(waiting_chat_body()).await.unwrap();
+        assert_eq!(payload, json!({"reply": "here", "stop_reason": "end_turn"}));
+        assert_eq!(rejected.chats.load(Ordering::Relaxed), 1);
+        assert_eq!(accepted.chats.load(Ordering::Relaxed), 1);
+        stop.send(true).unwrap();
     }
 
     #[tokio::test(start_paused = true)]
