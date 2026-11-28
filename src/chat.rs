@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error, ser::SerializeStruct};
@@ -56,7 +55,7 @@ impl ChatKind {
 }
 
 /// 会话标识：渠道、类型和渠道自己的 id。克隆只共享字符串，不复制内容。
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ChatId {
     channel: ChannelName,
     kind: ChatKind,
@@ -180,21 +179,6 @@ impl Ord for ChatId {
 impl PartialOrd for ChatId {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
-    }
-}
-
-impl Hash for ChatId {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        if let Some(id) = self.qq_id() {
-            // 保留原 QQ 枚举送进 Hasher 的判别值和值类型，而非新结构的字符串字节。
-            let tag: isize = if self.is_group() { 0 } else { 1 };
-            tag.hash(state);
-            id.hash(state);
-        } else {
-            self.channel.hash(state);
-            self.kind.hash(state);
-            self.id.hash(state);
-        }
     }
 }
 

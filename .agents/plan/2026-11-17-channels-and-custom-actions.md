@@ -560,10 +560,16 @@ A – D 各自都能独立发版、独立验证。E 值得单独再写一份设�
   检查未知渠道并做单元测试；E3 要定 `/inbox` 和 `/messages` 下的渠道路径，§4a 提议的后者为
   `/messages/<channel>/…`。
 - 2026-11-29 E1 兼容测试先提交 `a3f8222`（旧类型下通过，Windows 701 通过、2 个实端点测试按原设置忽略）。
-  `Hash` 固定 QQ 原枚举的 `isize` 判别值加 `u64`；归档测试独立用旧 AAD 解密以免读写一起漂移。
+  归档测试独立用旧 AAD 解密以免读写一起漂移。
   类型放 `src/chat.rs`，`ChannelName` 用无分配的 QQ 表示和共享的其他名字，id 用 `Arc<str>`。
   QQ 比较规范数字串的长度再比较字符串；队列只在插入键或跨任务持有时克隆，存储查找和过滤借用 chat。
 - 2026-11-29 E1 已知渠道检查在 IPC `--scope` 与 VFS `parse_chat_segment`，不进 `ChatId::parse`：
   索引与账本的读回要能解带渠道的字符串。OneBot 与工具的数值目标仍只能构造 QQ；配置范围与 monitor
   条件仍比较字符串。归档写入仍只用 QQ 的路径、行头与 AAD；其他渠道的文本与 serde 已能往返，
   但先不让它们入站或写归档（路径设计见 §4a）。无数据库迁移，也不改 `Sender`。
+- 2026-11-29 负责人：E1 审查后把 `ChatId` 的 `Hash` 改回派生，删掉钉住 `std::hash` 输入字节的测试。
+  `std::hash` 的结果只在进程内的 `HashMap` / `HashSet` 里用，代码里没有 `DefaultHasher` 之类把它落盘
+  或跨进程比较的地方（`git grep -n DefaultHasher -- src` 为空），所以它的输入字节不是兼容面；原先的
+  手写实现每次哈希都要把 id 字符串重新解析成数字，只为复刻旧枚举的字节。派生实现与派生的 `Eq`
+  用同一组字段，天然一致。`Debug` 的形式仍保留旧枚举的样子：`src/hooks.rs` 的 `event hook matched`
+  日志用 `?chat` 打印它。

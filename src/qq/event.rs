@@ -815,21 +815,7 @@ mod tests {
     }
 
     #[test]
-    fn qq_chat_order_and_hash_inputs_are_legacy_compatible() {
-        use std::hash::{Hash, Hasher};
-
-        #[derive(Default)]
-        struct HashBytes(Vec<u8>);
-        impl Hasher for HashBytes {
-            fn finish(&self) -> u64 {
-                0
-            }
-
-            fn write(&mut self, bytes: &[u8]) {
-                self.0.extend_from_slice(bytes);
-            }
-        }
-
+    fn qq_chat_order_is_legacy_compatible() {
         let mut chats = [
             ChatId::qq_private(1),
             ChatId::qq_group(10),
@@ -840,17 +826,6 @@ mod tests {
             chats.map(|chat| chat.to_string()),
             ["group:9", "group:10", "private:1"]
         );
-        for (chat, tag, id) in [
-            (ChatId::qq_group(42), 0isize, 42u64),
-            (ChatId::qq_private(7), 1, 7),
-        ] {
-            let mut input = HashBytes::default();
-            chat.hash(&mut input);
-            assert_eq!(
-                input.0,
-                [tag.to_ne_bytes().as_slice(), &id.to_ne_bytes()].concat()
-            );
-        }
     }
 
     #[test]
