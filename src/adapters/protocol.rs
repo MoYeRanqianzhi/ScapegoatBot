@@ -13,7 +13,9 @@ use tracing::warn;
 
 use crate::actions::{ActionSpec, Category, Executor, Reach};
 use crate::config::{AdapterConfig, valid_adapter_action_name};
-use crate::stdio::{StderrTail, StdioPeer, forward_stderr, log_start_failure, read_line_bytes};
+use crate::stdio::{
+    StderrTail, StdioPeer, forward_stderr, log_start_failure, read_line_bytes, stop_child,
+};
 
 const VERSION: u64 = 1;
 /// 一帧（含换行）最多 1 MiB，避免进程用未终结的长行撑爆 sbot。
@@ -235,6 +237,10 @@ impl Process {
                 "cannot check adapter {name:?} process status: {error}"
             )),
         }
+    }
+
+    pub(super) async fn shutdown(&mut self, name: &str) {
+        stop_child(StdioPeer::Adapter, name, &mut self.child).await;
     }
 
     /// 外层错误表示流不可用；内层错误表示调用被拒（本地帧限制或适配器应用错误）。

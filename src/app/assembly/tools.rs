@@ -25,6 +25,8 @@ use crate::tools::views::Views;
 use crate::tools::web::{WebBackend, WebFetchTool, WebSearchTool};
 use crate::vfs::sqlite::VfsStore;
 
+use super::ToolProcesses;
+
 /// 装配工具表所需的运行时句柄；参数太多，打包成结构体。
 pub(super) struct ToolAssembly<'a> {
     pub(super) config: &'a SbotConfig,
@@ -37,6 +39,7 @@ pub(super) struct ToolAssembly<'a> {
     pub(super) views: Arc<Views>,
     pub(super) monitors: Arc<MonitorManager>,
     pub(super) ops: Arc<RuntimeOps>,
+    pub(super) tool_processes: &'a ToolProcesses,
     pub(super) qq: Option<Arc<QqClient>>,
     /// 本账号 QQ（NapCat 登录信息）；0 = 未连接。
     pub(super) account_qq: u64,
@@ -83,7 +86,10 @@ pub(super) async fn assemble_tools(assembly: ToolAssembly<'_>) -> ToolSet {
         tools.register(Arc::new(AgentTool::new(Arc::clone(&hub_handle), 0)));
     }
     if config.mcp.enabled {
-        register_mcp(&mut tools, &config.mcp).await;
+        let _ = assembly
+            .tool_processes
+            .mcp
+            .set(register_mcp(&mut tools, &config.mcp).await);
     }
     tools.register(Arc::new(MonitorTool::new(
         Arc::clone(&assembly.monitors),
@@ -115,6 +121,7 @@ pub(super) async fn assemble_tools(assembly: ToolAssembly<'_>) -> ToolSet {
     let approvals = ApprovalQueue::with_db(Arc::clone(db));
     let action_gate = build_action_gate(&assembly, &approvals);
     let adapters = Arc::new(AdapterManager::connect(&config.adapters).await);
+    let _ = assembly.tool_processes.adapters.set(Arc::clone(&adapters));
     let tools = register_api(tools, &assembly, action_gate, downloader, &adapters);
     ToolSet {
         tools,
@@ -129,7 +136,10 @@ pub(super) async fn assemble_tools(assembly: ToolAssembly<'_>) -> ToolSet {
 ///
 /// 连接失败的服务端在 `McpManager::connect` 里各自记日志并跳过；全部失败时工具仍然注册
 /// （列表为空），这里只多记一条警告，不阻止启动。
-async fn register_mcp(tools: &mut ToolRegistry, config: &crate::config::McpConfig) {
+async fn register_mcp(
+    tools: &mut ToolRegistry,
+    config: &crate::config::McpConfig,
+) -> Arc<McpManager> {
     let manager = Arc::new(McpManager::connect(config).await);
     let count = manager.tools().await.len();
     if count == 0 {
@@ -137,7 +147,8 @@ async fn register_mcp(tools: &mut ToolRegistry, config: &crate::config::McpConfi
     } else {
         info!(tools = count, "MCP tools registered");
     }
-    tools.register(Arc::new(McpTool::new(manager)));
+    tools.register(Arc::new(McpTool::new(Arc::clone(&manager))));
+    manager
 }
 
 /// `[gate]`：所有 `napcat.*` 调用都经过它；`llm_review` 打开时用主 provider 复核。

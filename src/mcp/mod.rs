@@ -24,7 +24,10 @@ use tracing::{info, warn};
 
 use crate::agent::ToolResult;
 use crate::config::{McpConfig, McpServerConfig};
-use crate::stdio::{StderrTail, StdioPeer, forward_stderr, log_start_failure, read_line_bytes};
+use crate::stdio::{
+    StderrTail, StdioPeer, StdioStop, forward_stderr, log_start_failure, read_line_bytes,
+    stop_child,
+};
 use crate::tools::{Tool, ToolContext};
 
 /// 单个请求的超时。
@@ -372,6 +375,7 @@ pub struct McpManager {
     clients: BTreeMap<String, Arc<Mutex<McpClient>>>,
     /// 启动失败的服务器与原因，供 `MCP list` 展示。
     failures: BTreeMap<String, String>,
+    stop: StdioStop,
 }
 
 impl McpManager {
@@ -392,7 +396,21 @@ impl McpManager {
                 }
             }
         }
-        Self { clients, failures }
+        Self {
+            clients,
+            failures,
+            stop: StdioStop::default(),
+        }
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        self.stop.request();
+        for (name, client) in &self.clients {
+            let child = client.lock().await.child.take();
+            if let Some(mut child) = child {
+                stop_child(StdioPeer::Mcp, name, &mut child).await;
+            }
+        }
     }
 
     /// 全部工具描述。
@@ -434,8 +452,11 @@ impl McpManager {
             .clients
             .get(server)
             .ok_or_else(|| anyhow::anyhow!("unknown MCP server {server:?}"))?;
-        let mut client = client.lock().await;
-        client.call_tool(tool, args).await
+        tokio::select! {
+            biased;
+            _ = self.stop.wait() => bail!("sbot is stopping"),
+            result = async { client.lock().await.call_tool(tool, args).await } => result,
+        }
     }
 }
 

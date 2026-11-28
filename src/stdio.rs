@@ -1,16 +1,43 @@
-//! 外部 stdio 进程共用的有界读行与 stderr 转发。
+//! 外部 stdio 进程共用的有界读行、stderr 转发与退出。
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::process::Child;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-/// 进程类型只影响日志的标签，管道读写不依赖协议。
-#[derive(Clone, Copy)]
+/// 进程类型只影响日志的标签，管道与退出操作不依赖协议。
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum StdioPeer {
     Mcp,
     Adapter,
+}
+
+/// 协议事务会持锁等管道；先取消这些等待，退出才能拿到子进程句柄。
+/// 信号保留给后来进入的事务，以免刚关掉进程又触发一次重启。
+#[derive(Default)]
+pub(crate) struct StdioStop(watch::Sender<bool>);
+
+impl StdioStop {
+    pub(crate) fn request(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub(crate) async fn wait(&self) {
+        let _ = self.0.subscribe().wait_for(|&requested| requested).await;
+    }
+}
+
+/// Windows 的子进程管道读在阻塞线程里；先终结子进程使管道读到 EOF，再结束运行时。
+pub(crate) async fn stop_child(peer: StdioPeer, name: &str, child: &mut Child) {
+    let error = match tokio::time::timeout(Duration::from_secs(2), child.kill()).await {
+        Ok(Ok(())) => return,
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => "timed out waiting for process exit".to_owned(),
+    };
+    tracing::warn!(?peer, %name, %error, "cannot finish shutting down stdio process");
 }
 
 /// stderr 一行最多留下的字节数；超出的部分读掉丢弃。

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use scapegoat_bot::config::AdapterConfig;
+use scapegoat_bot::config::{AdapterConfig, McpConfig, McpServerConfig};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -12,8 +12,8 @@ use tokio::process::{Child, Command};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Python 不是运行 sbot 的依赖；有它就把同一份示例适配器接到这个实例上。
-fn example_adapter(home: &Path) -> Option<AdapterConfig> {
+/// Python 不是运行 sbot 的依赖；没有它仍能验证控制通道。
+fn python_command() -> Option<&'static str> {
     let command = if cfg!(windows) { "python" } else { "python3" };
     match std::process::Command::new(command)
         .arg("--version")
@@ -23,19 +23,25 @@ fn example_adapter(home: &Path) -> Option<AdapterConfig> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(error) => panic!("cannot run {command}: {error}"),
     }
+    Some(command)
+}
+
+fn example_adapter(home: &Path) -> Option<(&'static str, toml::Value)> {
+    let command = python_command()?;
     let script = home.join("adapter_echo.py");
     std::fs::write(
         &script,
         include_str!("../skills/sbot-adapters/references/adapter_echo.py"),
     )
     .unwrap();
-    Some(AdapterConfig {
+    let adapter = AdapterConfig {
         name: "home".to_owned(),
         command: command.to_owned(),
         args: vec![script.to_str().unwrap().to_owned()],
         blocked_in_hold: true,
         ..AdapterConfig::default()
-    })
+    };
+    Some(("adapters", toml::Value::try_from(vec![adapter]).unwrap()))
 }
 
 fn sbot(home: &Path) -> Command {
@@ -48,7 +54,7 @@ fn sbot(home: &Path) -> Command {
     command
 }
 
-fn launch(home: &Path, listener: &TcpListener) -> (Child, bool) {
+fn launch(home: &Path, listener: &TcpListener, tool_config: Option<(&str, toml::Value)>) -> Child {
     let name = format!("sbot-{}", home.file_name().unwrap().to_str().unwrap());
     // 地址故意无效：即使只是构造客户端而不等登录，启动也不应碰这个地址。
     let text = format!(
@@ -77,13 +83,8 @@ source = {{ internal = {{ kind = "security" }} }}
 "#
     );
     let mut config = toml::from_str::<toml::Table>(&text).unwrap();
-    let adapter = example_adapter(home);
-    let has_adapter = adapter.is_some();
-    if let Some(adapter) = adapter {
-        config.insert(
-            "adapters".into(),
-            toml::Value::try_from(vec![adapter]).unwrap(),
-        );
+    if let Some((section, value)) = tool_config {
+        config.insert(section.to_owned(), value);
     }
     std::fs::write(home.join("sbot.toml"), toml::to_string(&config).unwrap()).unwrap();
     let models = json!({"providers": {"fixture": {
@@ -99,13 +100,12 @@ source = {{ internal = {{ kind = "security" }} }}
     .unwrap();
 
     let logs = std::fs::File::create(home.join("daemon.log")).unwrap();
-    let child = sbot(home)
+    sbot(home)
         .arg("start")
         .stdout(Stdio::from(logs.try_clone().unwrap()))
         .stderr(Stdio::from(logs))
         .spawn()
-        .unwrap();
-    (child, has_adapter)
+        .unwrap()
 }
 
 /// 每个 HTTP 连接只回一个有限 SSE 流，同时保留模型实际收到的 system 与工具结果。
@@ -185,7 +185,9 @@ async fn running(child: &mut Child, home: &Path) -> Value {
 async fn daemon_runs_a_control_turn_without_napcat() {
     let home = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let (mut child, has_adapter) = launch(home.path(), &listener);
+    let adapter = example_adapter(home.path());
+    let has_adapter = adapter.is_some();
+    let mut child = launch(home.path(), &listener, adapter);
     let model = tokio::spawn(scripted_model(listener));
     let status = running(&mut child, home.path()).await;
     assert_eq!(
@@ -325,4 +327,85 @@ async fn daemon_runs_a_control_turn_without_napcat() {
         1,
         "{logs}"
     );
+}
+
+/// `stop` 回包只确认收到请求，不能当成守护进程已经退出。
+async fn stop_and_wait(child: &mut Child, home: &Path) {
+    let stop = sbot(home).arg("stop").output().await.unwrap();
+    assert!(
+        stop.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    let exit = tokio::time::timeout(TIMEOUT, child.wait()).await;
+    let logs = std::fs::read_to_string(home.join("daemon.log")).unwrap();
+    assert!(
+        matches!(exit, Ok(Ok(status)) if status.success()),
+        "{exit:?}\n{logs}"
+    );
+}
+
+#[tokio::test]
+async fn daemon_stops_with_a_running_adapter() {
+    let home = tempfile::tempdir().unwrap();
+    let Some(adapter) = example_adapter(home.path()) else {
+        eprintln!("skipping adapter shutdown: Python is unavailable");
+        return;
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut child = launch(home.path(), &listener, Some(adapter));
+    let status = running(&mut child, home.path()).await;
+    assert_eq!(
+        status["agent"]["adapters"],
+        json!([{"name": "home", "state": "ready", "actions": 2}])
+    );
+    stop_and_wait(&mut child, home.path()).await;
+}
+
+#[tokio::test]
+async fn daemon_stops_with_a_running_mcp_server() {
+    let Some(command) = python_command() else {
+        eprintln!("skipping MCP shutdown: Python is unavailable");
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("mcp_echo.py");
+    std::fs::write(
+        &script,
+        r#"import sys, json
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['method'] == 'initialize':
+        result = {'protocolVersion': req['params']['protocolVersion'],
+                  'capabilities': {'tools': {}}, 'serverInfo': {'name': 'echo', 'version': '1'}}
+    elif req['method'] == 'tools/list':
+        result = {'tools': [{'name': 'echo', 'inputSchema': {'type': 'object'}}]}
+    else:
+        continue
+    print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
+"#,
+    )
+    .unwrap();
+    let config = McpConfig {
+        enabled: true,
+        servers: vec![McpServerConfig {
+            name: "echo".to_owned(),
+            command: command.to_owned(),
+            args: vec![script.to_str().unwrap().to_owned()],
+            ..McpServerConfig::default()
+        }],
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut child = launch(
+        home.path(),
+        &listener,
+        Some(("mcp", toml::Value::try_from(config).unwrap())),
+    );
+    running(&mut child, home.path()).await;
+    let logs = std::fs::read_to_string(home.path().join("daemon.log")).unwrap();
+    assert!(
+        logs.contains("MCP server ready server=echo tools=1"),
+        "{logs}"
+    );
+    stop_and_wait(&mut child, home.path()).await;
 }

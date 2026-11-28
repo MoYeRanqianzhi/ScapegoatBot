@@ -34,8 +34,8 @@ use crate::tools::agent::HubHandle;
 use crate::tools::views::{ViewContext, Views};
 use crate::vfs::sqlite::VfsStore;
 
-use super::AgentRuntime;
 use super::events::{EventAudit, RunnerSink};
+use super::{AgentRuntime, ToolProcesses};
 
 mod providers;
 mod qq;
@@ -79,6 +79,7 @@ pub(super) struct AgentInputs<'a> {
     pub turn_buffer: Arc<TurnBufferStore>,
     /// 安全闸。
     pub gate: Arc<Gate>,
+    pub tool_processes: &'a ToolProcesses,
     /// NapCat 连接（已登录）；无渠道时没有客户端。
     pub qq: Option<Arc<QqClient>>,
     /// 登录账号；无渠道时为 0。
@@ -140,6 +141,7 @@ pub(super) async fn build_agent(input: AgentInputs<'_>) -> Result<Option<Arc<Age
         views: Arc::clone(&views),
         monitors: Arc::clone(&monitors),
         ops: Arc::clone(&ops),
+        tool_processes: input.tool_processes,
         qq: input.qq.clone(),
         account_qq: input.self_id,
         owner_qq: input.owner_qq,

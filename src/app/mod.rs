@@ -19,7 +19,7 @@ mod maintenance;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use anyhow::Result;
 use serde_json::json;
@@ -32,6 +32,7 @@ use crate::agent::queue::ChatQueue;
 use crate::agent::runner::{Runner, RuntimeOps};
 use crate::config::{AuthFile, LoadedConfig, ModelsFile, SbotConfig};
 use crate::ipc::{self, AiAction, Handler, Request, RequestBody, Response};
+use crate::mcp::McpManager;
 use crate::monitor::MonitorManager;
 use crate::paths::SbotPaths;
 use crate::providers::ProviderSlot;
@@ -75,6 +76,13 @@ struct AgentRuntime {
     owner_qq: u64,
     master_qq: u64,
     audit: EventAudit,
+}
+
+/// stdio 工具一旦连好就登记；停止时 agent 可能还在恢复会话或安装 monitor。
+#[derive(Default)]
+struct ToolProcesses {
+    adapters: OnceLock<Arc<AdapterManager>>,
+    mcp: OnceLock<Arc<McpManager>>,
 }
 
 /// agent 走到了哪一步。
@@ -149,7 +157,8 @@ pub struct Runtime {
     /// agent 走到了哪一步；跑起来之后里面是回合执行器与队列。
     agent: RwLock<AgentPhase>,
     /// NapCat 客户端；开始等 NapCat 时放进来，之后一直是这一个。
-    qq: std::sync::OnceLock<Arc<QqClient>>,
+    qq: OnceLock<Arc<QqClient>>,
+    tool_processes: ToolProcesses,
     /// 启动时间用于 uptime。
     started_at: jiff::Timestamp,
     /// 关闭信号。
@@ -300,7 +309,8 @@ impl Runtime {
             sessions,
             gate,
             ai_enabled: Arc::new(AtomicBool::new(true)),
-            qq: std::sync::OnceLock::new(),
+            qq: OnceLock::new(),
+            tool_processes: ToolProcesses::default(),
             started_at: jiff::Timestamp::now(),
             shutdown,
             _instance_lock: instance_lock,
@@ -336,7 +346,7 @@ impl Runtime {
         runtime.wind_down(stop, server).await
     }
 
-    /// 收尾：SessionEnd hook → 关闭信号 → 等 IPC 结束。返回值就是守护进程的退出结果。
+    /// 收尾：SessionEnd hook → 关闭信号 → 等 IPC 结束 → 回收 stdio 子进程。
     async fn wind_down(
         &self,
         stop: Stop,
@@ -359,6 +369,19 @@ impl Runtime {
         if !matches!(stop, Stop::IpcFailed(_)) {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
         }
+        // 工具表和 runner 互持引用，不能等管理器 drop 才关子进程。
+        tokio::join!(
+            async {
+                if let Some(adapters) = self.tool_processes.adapters.get() {
+                    adapters.shutdown().await;
+                }
+            },
+            async {
+                if let Some(mcp) = self.tool_processes.mcp.get() {
+                    mcp.shutdown().await;
+                }
+            },
+        );
         info!("sbot stopped");
         match stop {
             Stop::Requested => Ok(()),
@@ -419,6 +442,7 @@ impl Runtime {
             sessions: Arc::clone(&self.sessions),
             turn_buffer,
             gate: Arc::clone(&self.gate),
+            tool_processes: &self.tool_processes,
             qq: napcat.as_ref().map(|(client, _)| Arc::clone(client)),
             self_id,
             owner_qq,
@@ -1166,6 +1190,7 @@ mod tests {
             let gate = open_gate(&loaded.config.security.guard, &auth, &db, &paths);
             let handle = Arc::new(RwLock::new(loaded.clone()));
             let ai_enabled = Arc::new(AtomicBool::new(true));
+            let tool_processes = ToolProcesses::default();
             let agent = build_agent(AgentInputs {
                 loaded: &loaded,
                 config_handle: Arc::clone(&handle),
@@ -1178,6 +1203,7 @@ mod tests {
                 sessions: Arc::clone(&sessions),
                 turn_buffer,
                 gate: Arc::clone(&gate),
+                tool_processes: &tool_processes,
                 qq: Some(Arc::new(QqClient::new("ws://127.0.0.1:0", None).unwrap())),
                 self_id: 10,
                 owner_qq: 10,
@@ -1206,7 +1232,8 @@ mod tests {
                 gate,
                 ai_enabled,
                 agent: RwLock::new(AgentPhase::Running(agent)),
-                qq: std::sync::OnceLock::new(),
+                qq: OnceLock::new(),
+                tool_processes,
                 started_at: jiff::Timestamp::now(),
                 shutdown: watch::channel(false).0,
                 _instance_lock: lock,

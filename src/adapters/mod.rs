@@ -12,13 +12,17 @@ use tracing::{info, warn};
 
 use crate::actions::{ActionSpec, Executor};
 use crate::config::AdapterConfig;
+use crate::stdio::StdioStop;
 
 use self::protocol::{Description, Process};
+
+const STOPPING: &str = "sbot is stopping";
 
 /// 已启用的适配器（包括启动失败的项）。失败不阻断其他进程或内置动作。
 #[derive(Default)]
 pub struct AdapterManager {
     adapters: BTreeMap<String, Adapter>,
+    stop: StdioStop,
 }
 
 struct Adapter {
@@ -76,7 +80,23 @@ impl AdapterManager {
                 },
             );
         }
-        Self { adapters }
+        Self {
+            adapters,
+            stop: StdioStop::default(),
+        }
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        self.stop.request();
+        for (name, adapter) in &self.adapters {
+            let state = std::mem::replace(
+                &mut *adapter.state.lock().await,
+                State::Failed(STOPPING.to_owned()),
+            );
+            if let State::Ready { mut process, .. } = state {
+                process.shutdown(name).await;
+            }
+        }
     }
 
     /// 按名称报告已启用的进程。状态检查不等待适配器的锁，也不发起发现或重启。
@@ -110,14 +130,14 @@ impl AdapterManager {
     pub(crate) async fn snapshots(&self) -> Vec<Snapshot<'_>> {
         let mut snapshots = Vec::new();
         for adapter in self.adapters.values() {
-            snapshots.push(adapter.snapshot().await);
+            snapshots.push(adapter.snapshot(&self.stop).await);
         }
         snapshots
     }
 
     /// 只查看一个命名空间；若需重启，先完成发现再取就绪描述或终止错误。
     pub(crate) async fn snapshot(&self, name: &str) -> Option<Snapshot<'_>> {
-        Some(self.adapters.get(name)?.snapshot().await)
+        Some(self.adapters.get(name)?.snapshot(&self.stop).await)
     }
 
     /// 命名空间只用于查找配置项；调用的 wire 与允许的参数取自当前的注册表描述。
@@ -130,22 +150,35 @@ impl AdapterManager {
     ) -> Option<Result<Value, String>> {
         let (name, wire) = action.split_once('.')?;
         let adapter = self.adapters.get(name)?;
-        Some(adapter.call(wire, params, authorize).await)
+        Some(tokio::select! {
+            biased;
+            _ = self.stop.wait() => Err(STOPPING.to_owned()),
+            result = adapter.call(wire, params, authorize) => result,
+        })
     }
 }
 
 impl Adapter {
     /// 检查进程和推进重启使用同一把锁，其他发现或调用不会在同一轮重启里再启动进程。
-    async fn snapshot(&self) -> Snapshot<'_> {
-        let mut state = self.state.lock().await;
-        self.note_exit(&mut state);
-        self.restart_if_needed(&mut state).await;
-        let (actions, error) = match &*state {
-            State::Ready { actions, .. } => (Some(Arc::clone(actions)), None),
-            State::Failed(error) => (None, Some(error.clone())),
-            State::Restart { error, .. } => {
-                unreachable!("restart always resolves to ready or failed (pending cause: {error})")
+    async fn snapshot(&self, stop: &StdioStop) -> Snapshot<'_> {
+        let describe = async {
+            let mut state = self.state.lock().await;
+            self.note_exit(&mut state);
+            self.restart_if_needed(&mut state).await;
+            match &*state {
+                State::Ready { actions, .. } => (Some(Arc::clone(actions)), None),
+                State::Failed(error) => (None, Some(error.clone())),
+                State::Restart { error, .. } => {
+                    unreachable!(
+                        "restart always resolves to ready or failed (pending cause: {error})"
+                    )
+                }
             }
+        };
+        let (actions, error) = tokio::select! {
+            biased;
+            _ = stop.wait() => (None, Some(STOPPING.to_owned())),
+            result = describe => result,
         };
         Snapshot {
             name: &self.config.name,
