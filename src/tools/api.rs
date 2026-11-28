@@ -46,6 +46,45 @@ mod policy;
 
 pub(crate) use download::Downloader;
 
+const CHANNEL_DESCRIPTION: &str = "Perform a registered action. `params` must match that action's schema; undeclared \
+     params are rejected. Action names are namespaces that keep related actions together; \
+     what an action may do is in its attributes, which api.list and api.help show: `reach` \
+     (internal, external_read, external_write), requires_owner_intent and destructive.\n\n\
+     napcat.* — QQ operations. Message segments use the array form, for example \
+     [{\"type\":\"reply\",\"data\":{\"id\":98765}},{\"type\":\"text\",\"data\":{\"text\":\"hello\"}}]. \
+     Do not write CQ codes. Media segments take `file`: a VFS path, a public http(s) URL, or \
+     base64:// data. During a hold every napcat.* call returns `Disabled during hold`.\n\n\
+     native.* — actions sbot runs itself. native.media.image.* inspects, transforms, \
+     re-encodes and draws text on images (system fonts only). native.net.download saves an \
+     http(s) URL into the VFS (public hosts only).\n\n\
+     agent.* — operations on yourself; these never reach QQ and are always available to the \
+     main agent: status, resume, quarantine, compact, clear_context. Subagents cannot call \
+     them.\n\n\
+     api.* — read-only registry queries: api.list (namespace prefix such as `native.media`, \
+     category, query, offset, limit) and api.help (action).\n\n\
+     Any other namespace is an adapter: a program the owner installed on this host (category \
+     `adapter`). It can act on whatever that program controls, so read an action's attributes \
+     before you call it; api.list also reports whether each adapter is running. A failed or \
+     timed-out call does not prove the action did not happen.\n\n\
+     Sends return a message_id. Do not retry a send without checking whether it went out.";
+
+const NO_CHANNEL_DESCRIPTION: &str = "Perform a registered action. `params` must match that action's schema; undeclared params are \
+     rejected. Action names are namespaces that keep related actions together; what an action may do \
+     is in its attributes, which api.list and api.help show: `reach` (internal, external_read, \
+     external_write), requires_owner_intent and destructive.\n\n\
+     No chat channel is connected.\n\n\
+     native.* — actions sbot runs itself. native.media.image.* inspects, transforms, re-encodes and \
+     draws text on images (system fonts only). native.net.download saves an http(s) URL into the VFS \
+     (public hosts only).\n\n\
+     agent.* — operations on yourself: status, resume, quarantine, compact, clear_context. Subagents \
+     cannot call them.\n\n\
+     api.* — read-only registry queries: api.list (namespace prefix such as `native.media`, \
+     category, query, offset, limit) and api.help (action).\n\n\
+     Any other namespace is an adapter: a program the owner installed on this host (category \
+     `adapter`). It can act on whatever that program controls, so read an action's attributes before \
+     you call it; api.list also reports whether each adapter is running. A failed or timed-out call \
+     does not prove the action did not happen.";
+
 /// NapCat 网关抽象；真实实现是 [`QqClient`]，测试用 fake。
 #[async_trait]
 pub trait NapcatGateway: Send + Sync {
@@ -190,9 +229,46 @@ impl ApiTool {
         self
     }
 
-    /// 查表。
-    fn spec(action: &str) -> Option<&'static ActionSpec> {
-        specs().iter().find(|spec| spec.action == action)
+    /// 按实际接入的渠道裁出工具能调用的内置动作；离线重连期间仍有网关，不从表里撤掉动作。
+    fn visible_specs(&self) -> impl Iterator<Item = &'static ActionSpec> {
+        specs().iter().filter(|spec| {
+            self.gateway.is_some() || !matches!(spec.executor, Executor::Channel { .. })
+        })
+    }
+
+    fn spec(&self, action: &str) -> Option<&'static ActionSpec> {
+        self.visible_specs().find(|spec| spec.action == action)
+    }
+
+    fn unknown_action(&self, action: &str) -> ToolResult {
+        // 只为已经注册的新名字给迁移提示；旧名字仍然不能执行。
+        if let Some(rest) = action.strip_prefix("local.")
+            && let Some(renamed) = self.spec(&format!("native.{rest}"))
+        {
+            let new = renamed.action;
+            return ToolResult::error(format!(
+                "unknown_action: {action:?} was renamed to {new:?}. Call {new:?} instead."
+            ));
+        }
+        let needle = action
+            .rsplit('.')
+            .next()
+            .unwrap_or(action)
+            .to_ascii_lowercase();
+        let candidates: Vec<_> = self
+            .visible_specs()
+            .map(|spec| spec.action)
+            .filter(|name| name.to_ascii_lowercase().contains(&needle))
+            .take(5)
+            .collect();
+        ToolResult::error(format!(
+            "unknown_action: {action:?} is not registered.{}",
+            if candidates.is_empty() {
+                " Try api.list.".to_owned()
+            } else {
+                format!(" Did you mean: {}?", candidates.join(", "))
+            }
+        ))
     }
 
     /// 目标 QQ（用于 owner/master 保护）。
@@ -277,33 +353,22 @@ impl Tool for ApiTool {
     }
 
     fn description(&self) -> &'static str {
-        "Perform a registered action. `params` must match that action's schema; undeclared \
-         params are rejected. Action names are namespaces that keep related actions together; \
-         what an action may do is in its attributes, which api.list and api.help show: `reach` \
-         (internal, external_read, external_write), requires_owner_intent and destructive.\n\n\
-         napcat.* — QQ operations. Message segments use the array form, for example \
-         [{\"type\":\"reply\",\"data\":{\"id\":98765}},{\"type\":\"text\",\"data\":{\"text\":\"hello\"}}]. \
-         Do not write CQ codes. Media segments take `file`: a VFS path, a public http(s) URL, or \
-         base64:// data. During a hold every napcat.* call returns `Disabled during hold`.\n\n\
-         native.* — actions sbot runs itself. native.media.image.* inspects, transforms, \
-         re-encodes and draws text on images (system fonts only). native.net.download saves an \
-         http(s) URL into the VFS (public hosts only).\n\n\
-         agent.* — operations on yourself; these never reach QQ and are always available to the \
-         main agent: status, resume, quarantine, compact, clear_context. Subagents cannot call \
-         them.\n\n\
-         api.* — read-only registry queries: api.list (namespace prefix such as `native.media`, \
-         category, query, offset, limit) and api.help (action).\n\n\
-         Any other namespace is an adapter: a program the owner installed on this host (category \
-         `adapter`). It can act on whatever that program controls, so read an action's attributes \
-         before you call it; api.list also reports whether each adapter is running. A failed or \
-         timed-out call does not prove the action did not happen.\n\n\
-         Sends return a message_id. Do not retry a send without checking whether it went out."
+        if self.gateway.is_some() {
+            CHANNEL_DESCRIPTION
+        } else {
+            NO_CHANNEL_DESCRIPTION
+        }
     }
 
     fn parameters(&self) -> Value {
+        let action = if self.gateway.is_some() {
+            "Namespaced action, e.g. napcat.send_group_msg or agent.status."
+        } else {
+            "Namespaced action, e.g. native.media.image.info or agent.status."
+        };
         object_schema(
             json!({
-                "action": {"type": "string", "description": "Namespaced action, e.g. napcat.send_group_msg or agent.status."},
+                "action": {"type": "string", "description": action},
                 "params": {"type": "object", "description": "Action parameters; see api.help."}
             }),
             &["action"],
@@ -322,7 +387,7 @@ impl Tool for ApiTool {
         let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
 
         // 元查询保留各自对查询参数的处理，不走普通动作的参数检查。
-        if let Some(spec) = Self::spec(action) {
+        if let Some(spec) = self.spec(action) {
             return self.run_builtin(spec, params, ctx).await;
         }
         if let Some(result) = self
@@ -339,7 +404,7 @@ impl Tool for ApiTool {
                 Err(error) => ToolResult::error(error),
             };
         }
-        unknown_action(action)
+        self.unknown_action(action)
     }
 }
 
@@ -428,8 +493,8 @@ impl ApiTool {
             .clamp(1, 100) as usize;
 
         let adapters = self.adapters.snapshots().await;
-        let builtins = specs()
-            .iter()
+        let builtins = self
+            .visible_specs()
             .filter_map(|spec| ListEntry::for_namespace(spec, spec.hold_allowed(), namespace));
         let custom = adapters.iter().flat_map(|adapter| {
             adapter
@@ -478,7 +543,7 @@ impl ApiTool {
         let Some(name) = params.get("action").and_then(Value::as_str) else {
             return ToolResult::error("api.help requires \"action\".");
         };
-        if let Some(spec) = Self::spec(name) {
+        if let Some(spec) = self.spec(name) {
             return help_for(spec, spec.hold_allowed());
         }
         if let Some((adapter, wire)) = name.split_once('.')
@@ -538,37 +603,6 @@ fn help_for<Text: Serialize>(spec: &ActionSpec<Text>, hold_allowed: bool) -> Too
         }))
         .unwrap_or_default(),
     )
-}
-
-fn unknown_action(action: &str) -> ToolResult {
-    // 只为已经注册的新名字给迁移提示；旧名字仍然不能执行。
-    if let Some(rest) = action.strip_prefix("local.")
-        && let Some(renamed) = ApiTool::spec(&format!("native.{rest}"))
-    {
-        let new = renamed.action;
-        return ToolResult::error(format!(
-            "unknown_action: {action:?} was renamed to {new:?}. Call {new:?} instead."
-        ));
-    }
-    let needle = action
-        .rsplit('.')
-        .next()
-        .unwrap_or(action)
-        .to_ascii_lowercase();
-    let candidates: Vec<_> = specs()
-        .iter()
-        .map(|spec| spec.action)
-        .filter(|name| name.to_ascii_lowercase().contains(&needle))
-        .take(5)
-        .collect();
-    ToolResult::error(format!(
-        "unknown_action: {action:?} is not registered.{}",
-        if candidates.is_empty() {
-            " Try api.list.".to_owned()
-        } else {
-            format!(" Did you mean: {}?", candidates.join(", "))
-        }
-    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -791,9 +825,65 @@ mod tests {
             .await
     }
 
+    #[test]
+    fn api_description_names_only_configured_channels() {
+        let connected = tool(Some(Arc::new(FakeGateway::default())), None);
+        assert_eq!(connected.description(), CHANNEL_DESCRIPTION);
+        assert!(connected.description().contains("napcat.*"));
+        let without_channel = tool(None, None);
+        assert_eq!(
+            without_channel.description(),
+            r#"Perform a registered action. `params` must match that action's schema; undeclared params are rejected. Action names are namespaces that keep related actions together; what an action may do is in its attributes, which api.list and api.help show: `reach` (internal, external_read, external_write), requires_owner_intent and destructive.
+
+No chat channel is connected.
+
+native.* — actions sbot runs itself. native.media.image.* inspects, transforms, re-encodes and draws text on images (system fonts only). native.net.download saves an http(s) URL into the VFS (public hosts only).
+
+agent.* — operations on yourself: status, resume, quarantine, compact, clear_context. Subagents cannot call them.
+
+api.* — read-only registry queries: api.list (namespace prefix such as `native.media`, category, query, offset, limit) and api.help (action).
+
+Any other namespace is an adapter: a program the owner installed on this host (category `adapter`). It can act on whatever that program controls, so read an action's attributes before you call it; api.list also reports whether each adapter is running. A failed or timed-out call does not prove the action did not happen."#
+        );
+        assert!(!without_channel.parameters().to_string().contains("napcat."));
+    }
+
+    #[tokio::test]
+    async fn without_a_gateway_channel_actions_are_not_registered() {
+        let tool = tool(None, None);
+        let listing = call(&tool, "api.list", json!({"limit": 100})).await;
+        assert!(!listing.is_error, "{}", listing.content);
+        let value: Value = serde_json::from_str(&listing.content).unwrap();
+        let items = value["items"].as_array().unwrap();
+        assert!(items.iter().any(|item| item["action"] == "agent.status"));
+        assert!(
+            items
+                .iter()
+                .any(|item| item["action"] == "native.net.download")
+        );
+        assert!(
+            items
+                .iter()
+                .all(|item| !item["action"].as_str().unwrap().starts_with("napcat."))
+        );
+
+        let hidden = "napcat.get_login_info";
+        let help = call(&tool, "api.help", json!({"action": hidden})).await;
+        assert!(help.is_error);
+        assert_eq!(help.content, format!("unknown_action: {hidden:?}"));
+        for action in [hidden, "napcat.get_login"] {
+            let result = call(&tool, action, json!({})).await;
+            assert!(result.is_error);
+            assert_eq!(
+                result.content,
+                format!("unknown_action: {action:?} is not registered. Try api.list.")
+            );
+        }
+    }
+
     #[tokio::test]
     async fn api_list_filters_and_paginates() {
-        let tool = tool(None, None);
+        let tool = tool(Some(Arc::new(FakeGateway::default())), None);
         let result = call(
             &tool,
             "api.list",
@@ -829,7 +919,7 @@ mod tests {
 
     #[tokio::test]
     async fn api_help_matches_the_registry() {
-        let tool = tool(None, None);
+        let tool = tool(Some(Arc::new(FakeGateway::default())), None);
         let result = call(&tool, "api.help", json!({"action": "napcat.set_group_ban"})).await;
         assert!(!result.is_error);
         let value: Value = serde_json::from_str(&result.content).unwrap();
@@ -846,7 +936,7 @@ mod tests {
     /// 两个元查询都要区分渠道读写与进程内置的下载；是否接触外部不由命名空间决定。
     #[tokio::test]
     async fn api_list_and_help_report_reach() {
-        let tool = tool(None, None);
+        let tool = tool(Some(Arc::new(FakeGateway::default())), None);
         for (action, reach) in [
             ("napcat.send_group_msg", "external_write"),
             ("napcat.get_group_list", "external_read"),
@@ -875,7 +965,7 @@ mod tests {
     /// 注册表一致。
     #[tokio::test]
     async fn the_registry_tells_which_actions_are_guarded() {
-        let tool = tool(None, None);
+        let tool = tool(Some(Arc::new(FakeGateway::default())), None);
         let result = call(
             &tool,
             "api.help",
@@ -901,7 +991,7 @@ mod tests {
         let items = value["items"].as_array().unwrap();
         assert!(!items.is_empty());
         for item in items {
-            let spec = ApiTool::spec(item["action"].as_str().unwrap()).unwrap();
+            let spec = tool.spec(item["action"].as_str().unwrap()).unwrap();
             assert_eq!(item["destructive"], spec.destructive, "{item}");
             assert_eq!(
                 item["requires_owner_intent"], spec.requires_owner_intent,
@@ -1650,7 +1740,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_actions_return_candidates() {
-        let tool = tool(None, None);
+        let tool = tool(Some(Arc::new(FakeGateway::default())), None);
         let result = call(&tool, "napcat.set_group_banx", json!({})).await;
         assert!(result.is_error);
         assert!(result.content.contains("unknown_action"));
@@ -2247,7 +2337,10 @@ mod tests {
     /// `send_msg` 只接受恰好一个与 message_type 匹配的目标。
     #[test]
     fn send_msg_targets_must_be_unambiguous() {
-        let spec = ApiTool::spec("napcat.send_msg").unwrap();
+        let spec = specs()
+            .iter()
+            .find(|spec| spec.action == "napcat.send_msg")
+            .unwrap();
         let chat = |params: Value| crate::actions::chat_of(spec, &params);
         assert_eq!(
             chat(json!({"message_type": "group", "group_id": 1})),

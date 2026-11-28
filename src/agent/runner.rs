@@ -409,7 +409,7 @@ impl Runner {
     /// 启动时与每次压缩之后都走这里，两处得到的是同一种 system。
     fn rebuild_system(&self) {
         let mut system = vec![SystemBlock {
-            text: prompt::render_static(self.config.mode),
+            text: prompt::render_static(self.deps.qq.is_some().then_some(self.config.mode)),
             cache: true,
         }];
         for block in prompt::context::load(&self.deps.vfs, &self.config.context_budget).render() {
@@ -446,10 +446,12 @@ impl Runner {
             .unwrap_or_else(|_| "/sessions/unknown.jsonl".to_owned());
         let slot = self.provider_snapshot();
         RuntimeContext {
-            mode: match self.config.mode {
-                AgentMode::StandIn => "stand_in".to_owned(),
-                AgentMode::Companion => "companion".to_owned(),
-            },
+            mode: match (self.deps.qq.is_some(), self.config.mode) {
+                (false, _) => "no_channel",
+                (true, AgentMode::StandIn) => "stand_in",
+                (true, AgentMode::Companion) => "companion",
+            }
+            .to_owned(),
             account_qq: self.config.account_qq,
             owner_name: self.config.owner_name.clone(),
             origin_chat: chat.to_string(),

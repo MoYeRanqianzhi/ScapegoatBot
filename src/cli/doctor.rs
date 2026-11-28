@@ -272,12 +272,12 @@ fn check_backups(paths: &SbotPaths, report: &mut Report) {
 /// 账号设置、根目录之外的路径与不安全的开关。
 fn check_settings(paths: &SbotPaths, loaded: &LoadedConfig, report: &mut Report) {
     // 主账号：`agent.owner_qq` 为 0 时，stand_in 依赖登录账号、companion 无法识别主人。
-    if loaded.config.agent.mode == crate::config::AgentMode::Companion
-        && loaded.config.agent.owner_qq == 0
-    {
-        report.error("agent.owner_qq: companion mode requires the owner's QQ number");
-    } else if loaded.config.agent.owner_qq == 0 {
-        report.warn("agent.owner_qq is 0: owner-only rules fall back to the login account");
+    if loaded.config.napcat.enabled && loaded.config.agent.owner_qq == 0 {
+        if loaded.config.agent.mode == crate::config::AgentMode::Companion {
+            report.error("agent.owner_qq: companion mode requires the owner's QQ number");
+        } else {
+            report.warn("agent.owner_qq is 0: owner-only rules fall back to the login account");
+        }
     }
     if loaded.config.agent.master != "self"
         && loaded
@@ -638,6 +638,24 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with("database: schema v"))
         );
+    }
+
+    #[test]
+    fn companion_requires_an_owner_only_when_napcat_is_enabled() {
+        let (_dir, paths, _key) = setup();
+        for enabled in [false, true] {
+            let toml = format!("[napcat]\nenabled = {enabled}\n[agent]\nmode = 'companion'\n");
+            std::fs::write(paths.config_file(), toml).unwrap();
+            let report = collect(&paths, None);
+            if enabled {
+                assert_eq!(
+                    report.errors,
+                    ["agent.owner_qq: companion mode requires the owner's QQ number"]
+                );
+            } else {
+                assert!(report.errors.is_empty(), "{:?}", report.errors);
+            }
+        }
     }
 
     #[test]

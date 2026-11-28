@@ -4,11 +4,11 @@
 //!
 //! 启动闭环：
 //! 配置与模型加载 → 单实例锁 → 主密钥与数据库 → VFS / 消息 / transcript →
-//! 安全闸 → IPC → NapCat（一直等到连上并登录）→ 工具 → 回合执行器。
+//! 安全闸 → IPC → NapCat（启用时一直等到连上并登录）→ 工具 → 回合执行器。
 //!
 //! 控制通道先于 NapCat：等 NapCat 的那段时间里 `sbot status` / `sbot stop` 必须能用。
-//! agent 在 NapCat 连上之后才建——登录的是哪个账号决定了 owner 与 master，建不了一半；
-//! 这个 agent 无人值守，“NapCat 当时没起来就永远不连”等于永久失联。
+//! 启用 NapCat 时，登录的是哪个账号决定了 owner 与 master，不能提前建 agent；没人值守，
+//! “NapCat 当时没起来就永远不连”等于永久失联。禁用时没有要等的账号，直接建 agent。
 //!
 //! 本模块只做**装配**；业务在 `agent`、`tools`、`qq` 等模块。
 
@@ -79,12 +79,12 @@ struct AgentRuntime {
 
 /// agent 走到了哪一步。
 ///
-/// agent 要等 NapCat 连上并登录之后才能建（登录的是哪个账号决定了 owner 与 master），
-/// 所以守护进程活着不等于 agent 在跑。`sbot status` 的 `agent.state` 就是这个值。
+/// 启用 NapCat 时，agent 要等登录账号才能建，所以守护进程活着不等于 agent 在跑。
+/// `sbot status` 的 `agent.state` 就是这个值。
 enum AgentPhase {
     /// 还没连上 NapCat，或 NapCat 里还没有账号登录；一直在重试。
     WaitingForNapcat,
-    /// NapCat 已就绪，正在建 agent。
+    /// 正在建 agent：NapCat 已就绪，或没有渠道要等。
     Starting,
     /// 在跑。
     Running(Arc<AgentRuntime>),
@@ -284,6 +284,11 @@ impl Runtime {
 
         let (shutdown, shutdown_rx) = watch::channel(false);
         let runtime = Arc::new(Self {
+            agent: RwLock::new(if loaded.config.napcat.enabled {
+                AgentPhase::WaitingForNapcat
+            } else {
+                AgentPhase::Starting
+            }),
             paths: paths.clone(),
             config: Arc::new(RwLock::new(loaded)),
             models,
@@ -295,7 +300,6 @@ impl Runtime {
             sessions,
             gate,
             ai_enabled: Arc::new(AtomicBool::new(true)),
-            agent: RwLock::new(AgentPhase::WaitingForNapcat),
             qq: std::sync::OnceLock::new(),
             started_at: jiff::Timestamp::now(),
             shutdown,
@@ -362,7 +366,7 @@ impl Runtime {
         }
     }
 
-    /// 等 NapCat 连上并登录，然后建 agent、接上 QQ 事件。
+    /// 建 agent；有 NapCat 时先等登录，就绪后再接上 QQ 事件。
     ///
     /// 等多久都等（[`wait_for_login`]）；调用方用 `select!` 让它可以被停止信号打断。
     /// 返回 `Err` 的都是重试没有意义的错误：NapCat 地址建不出客户端、`companion` 模式的
@@ -372,25 +376,37 @@ impl Runtime {
         turn_buffer: Arc<TurnBufferStore>,
         shutdown: watch::Receiver<bool>,
     ) -> Result<()> {
-        // 配置读锁不能跨 await：要用的先取出来。
-        let (client, url) = {
-            let loaded = self.config();
-            (
-                napcat_client(&loaded.config, &self.auth)?,
-                loaded.config.napcat.url.clone(),
-            )
+        let napcat_enabled = self.config().config.napcat.enabled;
+        let napcat = if napcat_enabled {
+            // 配置读锁不能跨 await：要用的先取出来。
+            let (client, url) = {
+                let loaded = self.config();
+                (
+                    napcat_client(&loaded.config, &self.auth)?,
+                    loaded.config.napcat.url.clone(),
+                )
+            };
+            // 先放进去：等待期间 `sbot status` 就能看到连接状态。
+            let _ = self.qq.set(Arc::clone(&client));
+            let login = wait_for_login(&client, &url).await;
+            info!(qq = login.user_id, nickname = %login.nickname, "connected to NapCat");
+            // 从这里起断线由客户端自己恢复（SDK 的重连有次数上限，之后由它接手）。
+            client.keep_connected(shutdown.clone());
+            Some((client, login))
+        } else {
+            info!("NapCat is disabled; the agent runs without a chat channel");
+            None
         };
-        // 先放进去：等待期间 `sbot status` 就能看到连接状态。
-        let _ = self.qq.set(Arc::clone(&client));
-        let login = wait_for_login(&client, &url).await;
-        info!(qq = login.user_id, nickname = %login.nickname, "connected to NapCat");
-        // 从这里起断线由客户端自己恢复（SDK 的重连有次数上限，之后由它接手）。
-        client.keep_connected(shutdown.clone());
         self.set_phase(AgentPhase::Starting);
 
         // 等待期间 `sbot model set` / `sbot effort set` 可能改过配置：建 agent 用现在的。
         let loaded = self.config().clone();
-        let (owner_qq, master_qq) = resolve_principals(&loaded.config, login.user_id)?;
+        let (self_id, owner_qq, master_qq) = if let Some((_, login)) = &napcat {
+            let (owner_qq, master_qq) = resolve_principals(&loaded.config, login.user_id)?;
+            (login.user_id, owner_qq, master_qq)
+        } else {
+            (0, 0, 0)
+        };
         let agent = build_agent(AgentInputs {
             loaded: &loaded,
             config_handle: Arc::clone(&self.config),
@@ -403,8 +419,8 @@ impl Runtime {
             sessions: Arc::clone(&self.sessions),
             turn_buffer,
             gate: Arc::clone(&self.gate),
-            qq: Arc::clone(&client),
-            self_id: login.user_id,
+            qq: napcat.as_ref().map(|(client, _)| Arc::clone(client)),
+            self_id,
             owner_qq,
             master_qq,
             ai_enabled: Arc::clone(&self.ai_enabled),
@@ -423,7 +439,9 @@ impl Runtime {
         self.set_phase(AgentPhase::Running(Arc::clone(&agent)));
         self.catch_up_model_settings(&loaded.config);
         info!("agent runtime ready");
-        spawn_qq_pipeline(agent, client, login, Arc::clone(&self.messages), shutdown);
+        if let Some((client, login)) = napcat {
+            spawn_qq_pipeline(agent, client, login, Arc::clone(&self.messages), shutdown);
+        }
         Ok(())
     }
 
@@ -498,16 +516,16 @@ impl Runtime {
             "ai_enabled": self.ai_enabled.load(Ordering::Relaxed),
             "estop": self.estop_active(),
             "hold": self.gate.hold_active(),
-            // WebSocket 此刻是否连着。`false`：启动时还没连上，或连接断了；两种情况运行时
-            // 都在一直重试。
+            // 启用时 WebSocket 断开会重试；禁用时 connected 恒为 false，不尝试连接。
             "napcat": {
+                "enabled": config.napcat.enabled,
                 "connected": self.qq.get().is_some_and(|client| client.is_connected()),
             },
             "agent": {
                 // `waiting_for_napcat` / `starting` / `running` / `no_provider`。
                 "state": state,
                 "available": agent.is_some(),
-                "self_id": agent.as_ref().map(|agent| agent.self_id),
+                "self_id": agent.as_ref().map(|agent| agent.self_id).filter(|&id| id != 0),
                 "adapters": agent.as_ref().map(|agent| agent.adapters.status()),
                 "filtered_messages": agent.as_ref().map(|agent| agent.filtered.load(Ordering::Relaxed)),
             },
@@ -703,6 +721,12 @@ impl Runtime {
             .filter(|raw| !raw.is_empty())
         {
             None => None,
+            Some(_) if !self.config().config.napcat.enabled => {
+                return Err((
+                    "bad_request",
+                    "--scope needs [napcat].enabled = true".to_owned(),
+                ));
+            }
             Some(raw) => Some(crate::qq::event::ChatId::parse(raw).ok_or_else(|| {
                 (
                     "bad_request",
@@ -1154,7 +1178,7 @@ mod tests {
                 sessions: Arc::clone(&sessions),
                 turn_buffer,
                 gate: Arc::clone(&gate),
-                qq: Arc::new(QqClient::new("ws://127.0.0.1:0", None).unwrap()),
+                qq: Some(Arc::new(QqClient::new("ws://127.0.0.1:0", None).unwrap())),
                 self_id: 10,
                 owner_qq: 10,
                 master_qq: 10,

@@ -200,9 +200,16 @@ impl Default for RuntimeLifecycle {
 /// 把 `Monitor add` 的参数解析成 `MonitorConfig`，并过与配置文件相同的校验。
 ///
 /// 只能写在配置文件里的：`stream` 源（外部网络）与 `qq.backlog`（创建时补投 inbox）。
-pub fn runtime_config(name: &str, args: serde_json::Value) -> Result<MonitorConfig, String> {
+pub fn runtime_config(
+    name: &str,
+    args: serde_json::Value,
+    napcat_enabled: bool,
+) -> Result<MonitorConfig, String> {
     let args: RuntimeArgs =
         serde_json::from_value(args).map_err(|error| format!("invalid monitor: {error}"))?;
+    if !napcat_enabled && args.source.qq.is_some() {
+        return Err("needs [napcat].enabled = true".to_owned());
+    }
     if args.source.stream.is_some() {
         return Err(
             "A stream source is config-file only; `Monitor add` refuses external network sources."
@@ -297,6 +304,7 @@ mod tests {
         let config = runtime_config(
             "t",
             serde_json::json!({"source": {"timer": {"every": "10m"}}}),
+            true,
         )
         .unwrap();
         assert!(config.lifecycle.idle_only);
@@ -310,6 +318,7 @@ mod tests {
         let internal = runtime_config(
             "i",
             serde_json::json!({"source": {"internal": {"kind": "security"}}}),
+            true,
         )
         .unwrap();
         let spec = MonitorSpec::from_config(&internal, MonitorOrigin::Runtime).unwrap();
@@ -319,6 +328,7 @@ mod tests {
         let forever = runtime_config(
             "f",
             serde_json::json!({"source": {"qq": true}, "lifecycle": {"expires": "0"}}),
+            true,
         )
         .unwrap();
         let spec = MonitorSpec::from_config(&forever, MonitorOrigin::Runtime).unwrap();
@@ -364,7 +374,7 @@ mod tests {
                 "expires",
             ),
         ] {
-            let error = runtime_config("x", args.clone()).unwrap_err();
+            let error = runtime_config("x", args.clone(), true).unwrap_err();
             assert!(error.contains(needle), "{args}: {error}");
         }
     }

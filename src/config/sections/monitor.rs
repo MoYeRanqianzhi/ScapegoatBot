@@ -236,6 +236,7 @@ impl Default for MonitorConfig {
 /// 校验全部 monitor；错误带 `monitor[i]` 位置。
 pub(in crate::config) fn validate_monitors(
     monitors: &[MonitorConfig],
+    napcat_enabled: bool,
     errors: &mut Vec<ConfigError>,
 ) {
     let mut names = HashSet::new();
@@ -245,6 +246,12 @@ pub(in crate::config) fn validate_monitors(
             errors.push(ConfigError::new(
                 format!("{field}.name"),
                 format!("duplicate monitor name {:?}", monitor.name),
+            ));
+        }
+        if !napcat_enabled && monitor.source.qq.is_some() {
+            errors.push(ConfigError::new(
+                format!("{field}.source.qq"),
+                "needs [napcat].enabled = true",
             ));
         }
         validate_monitor(&field, monitor, errors);

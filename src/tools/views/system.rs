@@ -180,7 +180,8 @@ fn system_hooks(config: &SbotConfig) -> String {
 
 /// `/system/context`：静态提示词的估算大小与压缩相关的预算。
 fn system_context(config: &SbotConfig) -> String {
-    let static_prompt = crate::prompt::render_static(config.agent.mode);
+    let static_prompt =
+        crate::prompt::render_static(config.napcat.enabled.then_some(config.agent.mode));
     format!(
         "# Context budget\n\nstatic_prompt_tokens≈{}\nturn_context_budget: {}\n\
          keep_recent_tokens: {}\nmax_output_tokens: {}\n",

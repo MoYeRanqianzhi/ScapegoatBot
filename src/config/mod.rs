@@ -298,7 +298,7 @@ impl SbotConfig {
         self.gate.validate(&mut errors);
         self.compaction.validate(&mut errors, &self.agent);
         self.hooks.validate(&mut errors);
-        validate_monitors(&self.monitor, &mut errors);
+        validate_monitors(&self.monitor, self.napcat.enabled, &mut errors);
 
         if errors.is_empty() {
             Ok(())
@@ -622,6 +622,29 @@ mod tests {
                 .iter()
                 .any(|e| e.field == "security.guard.threshold")
         );
+    }
+
+    #[test]
+    fn napcat_is_enabled_by_default_even_in_an_existing_config() {
+        assert!(SbotConfig::default().napcat.enabled);
+        let config = SbotConfig::parse("[napcat]\nurl = 'ws://127.0.0.1:3002'", &[]).unwrap();
+        assert!(config.napcat.enabled);
+    }
+
+    #[test]
+    fn a_qq_monitor_requires_napcat() {
+        let text = "[napcat]\nenabled = false\n\
+                    [[monitor]]\nname = 'wake'\nsource = { qq = true }\n";
+        let config = SbotConfig::parse(text, &[]).unwrap();
+        assert_eq!(
+            config.validate_shape().unwrap_err().0,
+            [ConfigError::new(
+                "monitor[0].source.qq",
+                "needs [napcat].enabled = true"
+            )]
+        );
+        let config = SbotConfig::parse(&text.replace("false", "true"), &[]).unwrap();
+        config.validate_shape().unwrap();
     }
 
     #[test]

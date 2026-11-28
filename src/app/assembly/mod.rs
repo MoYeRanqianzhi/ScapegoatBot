@@ -79,9 +79,9 @@ pub(super) struct AgentInputs<'a> {
     pub turn_buffer: Arc<TurnBufferStore>,
     /// 安全闸。
     pub gate: Arc<Gate>,
-    /// NapCat 连接（已登录）。
-    pub qq: Arc<QqClient>,
-    /// 登录账号。
+    /// NapCat 连接（已登录）；无渠道时没有客户端。
+    pub qq: Option<Arc<QqClient>>,
+    /// 登录账号；无渠道时为 0。
     pub self_id: u64,
     /// 主人 QQ。
     pub owner_qq: u64,
@@ -140,7 +140,7 @@ pub(super) async fn build_agent(input: AgentInputs<'_>) -> Result<Option<Arc<Age
         views: Arc::clone(&views),
         monitors: Arc::clone(&monitors),
         ops: Arc::clone(&ops),
-        qq: Some(Arc::clone(&input.qq)),
+        qq: input.qq.clone(),
         account_qq: input.self_id,
         owner_qq: input.owner_qq,
         master_qq: input.master_qq,
@@ -182,7 +182,9 @@ pub(super) async fn build_agent(input: AgentInputs<'_>) -> Result<Option<Arc<Age
         );
     }
     crate::monitor::load_config_monitors(&monitors, &config.monitor, Some(&input.messages)).await?;
-    install_wake_presets(&monitors, &input.db, input.owner_qq).await;
+    if input.qq.is_some() {
+        install_wake_presets(&monitors, &input.db, input.owner_qq).await;
+    }
 
     let queue = ChatQueue::new(
         config.queue.clone(),
@@ -252,7 +254,10 @@ fn build_views(input: &AgentInputs<'_>) -> Arc<Views> {
             Arc::clone(&input.vfs),
             Arc::clone(&input.messages),
             Arc::clone(&input.sessions),
-            Some(Arc::clone(&input.qq) as Arc<dyn crate::tools::api::NapcatGateway>),
+            input
+                .qq
+                .as_ref()
+                .map(|client| Arc::clone(client) as Arc<dyn crate::tools::api::NapcatGateway>),
         )
         .with_context(ViewContext {
             config: Some(Arc::clone(&input.config_handle)),
@@ -327,7 +332,7 @@ async fn build_runner(
         Arc::clone(&input.messages),
         Arc::clone(&input.sessions),
         Arc::clone(&input.turn_buffer),
-        Some(Arc::clone(&input.qq)),
+        input.qq.clone(),
         runner_config(
             config,
             model_ref,

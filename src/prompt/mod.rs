@@ -3,8 +3,8 @@
 //! 设计依据：设计 §7.1 / §7.2 / §7.4（v5 起有偏离，以本模块与 `context` 模块的实现为准）。
 //!
 //! 一次请求的 system 部分由三层组成，从稳定到易变：
-//! - 静态前缀：`assets/system_prompt_v5.txt`，按模式替换第一段身份；字节级稳定，
-//!   作为前缀缓存的锚点；
+//! - 静态前缀：有渠道时用 `assets/system_prompt_v5.txt`，按模式替换第一段身份；无渠道时
+//!   用 `assets/system_prompt_no_channel.txt`。两份都字节级稳定，作为前缀缓存的锚点；
 //! - 会话级注入：`context` 模块读取 `/AGENTS.md`、记忆、风格档案、agent 自管的
 //!   注入清单与技能索引；会话开始时构建，压缩后重建；
 //! - runtime：每轮作为独立上下文消息注入，不进入 system。
@@ -19,6 +19,7 @@ use crate::config::AgentMode;
 
 /// 静态提示词（stand_in 身份）。
 const TEMPLATE: &str = include_str!("../../assets/system_prompt_v5.txt");
+const NO_CHANNEL_TEMPLATE: &str = include_str!("../../assets/system_prompt_no_channel.txt");
 
 /// companion 身份段（替换 stand_in 的第一段）。
 const COMPANION_IDENTITY: &str = "You are ScapegoatBot, a companion with a QQ account of its \
@@ -28,18 +29,23 @@ persona the owner gave this account. The owner is your principal, shown as `owne
 looking over your shoulder — you may run for months between visits — so the judgment has to be \
 yours. You are not a general-purpose assistant here; you are a member of these rooms.";
 
-/// 按模式渲染静态前缀。
+/// 按渠道及其身份渲染静态前缀；没有渠道时不使用 QQ 模式。
 ///
 /// Windows checkout 可能把模板转成 CRLF；提示词必须跨平台逐字节一致，所以先归一化。
-pub fn render_static(mode: AgentMode) -> String {
-    let template = TEMPLATE.replace("\r\n", "\n");
-    let prompt = match mode {
-        AgentMode::StandIn => template,
-        AgentMode::Companion => {
-            // 第一段是 stand_in 身份；整段替换，其余逐字不变。
-            let first_break = template.find("\n\n").unwrap_or(template.len());
-            format!("{COMPANION_IDENTITY}{}", &template[first_break..])
-        }
+pub fn render_static(mode: impl Into<Option<AgentMode>>) -> String {
+    let mode = mode.into();
+    let template = if mode.is_some() {
+        TEMPLATE
+    } else {
+        NO_CHANNEL_TEMPLATE
+    };
+    let template = template.replace("\r\n", "\n");
+    let prompt = if mode == Some(AgentMode::Companion) {
+        // 第一段是 stand_in 身份；整段替换，其余逐字不变。
+        let first_break = template.find("\n\n").unwrap_or(template.len());
+        format!("{COMPANION_IDENTITY}{}", &template[first_break..])
+    } else {
+        template
     };
     prompt.trim_end().to_owned()
 }
@@ -67,6 +73,14 @@ pub struct RuntimeContext {
 impl RuntimeContext {
     /// 渲染为 `<runtime_context>` 文本。
     pub fn render(&self) -> String {
+        // 无渠道时 origin_chat 只是唤醒来源，不是可回复的会话；报告的交接规则由静态前缀说明。
+        let channel_guidance = if self.mode == "no_channel" {
+            ""
+        } else {
+            " `origin_chat` woke you; reply there by default. `master_qq` is the owner's private \
+             line; if it is 0 or equals `account_qq`, there is no private line, so keep reports \
+             to yourself."
+        };
         format!(
             "<runtime_context>\n\
              mode: {mode}\n\
@@ -87,10 +101,7 @@ impl RuntimeContext {
              inbox: {inbox}\n\
              </runtime_context>\n\
              \n\
-             These values are authoritative for this turn. `mode` is fixed for this process. \
-             `origin_chat` woke you; reply there by default. `master_qq` is the owner's private \
-             line; if it is 0 or equals `account_qq`, there is no private line, so keep reports \
-             to yourself.",
+             These values are authoritative for this turn. `mode` is fixed for this process.{channel_guidance}",
             mode = self.mode,
             account = self.account_qq,
             owner_name = self.owner_name,
@@ -156,7 +167,10 @@ mod tests {
 
     #[test]
     fn every_internal_tag_named_in_the_prompt_is_stripped_before_sending() {
-        let prompt = render_static(AgentMode::StandIn);
+        assert_named_tags_are_stripped(&render_static(AgentMode::StandIn));
+    }
+
+    fn assert_named_tags_are_stripped(prompt: &str) {
         for tag in [
             "runtime_context",
             "owner_context",
@@ -174,6 +188,18 @@ mod tests {
             let leaked = format!("a<{tag}>x</{tag}>b");
             assert_eq!(crate::qq::format::strip_internal_tags(&leaked), "ab");
         }
+    }
+
+    #[test]
+    fn no_channel_prompt_is_stable_and_does_not_describe_qq() {
+        let prompt = render_static(None);
+        assert_eq!(prompt, NO_CHANNEL_TEMPLATE.replace("\r\n", "\n").trim_end());
+        assert!(prompt.starts_with("You are ScapegoatBot, the owner's assistant."));
+        assert!(prompt.contains("reads your answers there"));
+        for forbidden in ["napcat.", "QQ", "group:", "send_scopes", "master_qq"] {
+            assert!(!prompt.contains(forbidden), "prompt contains {forbidden}");
+        }
+        assert_named_tags_are_stripped(&prompt);
     }
 
     #[test]

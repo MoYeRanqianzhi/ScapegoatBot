@@ -22,11 +22,15 @@ use super::{Tool, ToolContext, arg_str, object_schema};
 /// `Monitor` 工具。
 pub struct MonitorTool {
     manager: Arc<MonitorManager>,
+    napcat_enabled: bool,
 }
 
 impl MonitorTool {
-    pub(crate) fn new(manager: Arc<MonitorManager>) -> Self {
-        Self { manager }
+    pub(crate) fn new(manager: Arc<MonitorManager>, napcat_enabled: bool) -> Self {
+        Self {
+            manager,
+            napcat_enabled,
+        }
     }
 }
 
@@ -141,7 +145,7 @@ impl MonitorTool {
         let mut fields = args.as_object().cloned().unwrap_or_default();
         fields.remove("op");
         fields.remove("name");
-        let mut config = match runtime_config(name, Value::Object(fields)) {
+        let mut config = match runtime_config(name, Value::Object(fields), self.napcat_enabled) {
             Ok(config) => config,
             Err(error) => return ToolResult::error(error),
         };
@@ -189,7 +193,7 @@ mod tests {
     fn tool() -> (MonitorTool, Arc<NullSink>) {
         let sink = Arc::new(NullSink::default());
         let manager = MonitorManager::new(Arc::clone(&sink) as Arc<dyn MonitorSink>);
-        (MonitorTool::new(manager), sink)
+        (MonitorTool::new(manager, true), sink)
     }
 
     fn ctx() -> ToolContext {
@@ -238,6 +242,27 @@ mod tests {
 
         let result = run(&tool, json!({"op": "remove", "name": "at-me"})).await;
         assert!(!result.is_error);
+    }
+
+    #[tokio::test]
+    async fn rejects_qq_but_allows_a_timer_when_napcat_is_disabled() {
+        let (mut tool, _sink) = tool();
+        tool.napcat_enabled = false;
+        for qq in [json!(true), json!({"backlog": "inbox"})] {
+            let result = run(
+                &tool,
+                json!({"op": "add", "name": "wake", "source": {"qq": qq}}),
+            )
+            .await;
+            assert!(result.is_error);
+            assert_eq!(result.content, "needs [napcat].enabled = true");
+        }
+        let timer = run(
+            &tool,
+            json!({"op": "add", "name": "wake", "source": {"timer": {"every": "10m"}}}),
+        )
+        .await;
+        assert!(!timer.is_error, "{}", timer.content);
     }
 
     #[tokio::test]

@@ -85,7 +85,10 @@ pub(super) async fn assemble_tools(assembly: ToolAssembly<'_>) -> ToolSet {
     if config.mcp.enabled {
         register_mcp(&mut tools, &config.mcp).await;
     }
-    tools.register(Arc::new(MonitorTool::new(Arc::clone(&assembly.monitors))));
+    tools.register(Arc::new(MonitorTool::new(
+        Arc::clone(&assembly.monitors),
+        assembly.qq.is_some(),
+    )));
     // `native.net.download` 与 WebFetch 共用同一套域名 / 体积限制。
     let download_policy = NetPolicy {
         allowed_domains: config.tools.download.allowed_domains.clone(),
