@@ -16,16 +16,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::warn;
 
 use crate::config::EncryptionMode;
-use crate::storage::Database;
 use crate::storage::crypto::MasterKey;
 use crate::storage::envelope;
+use crate::storage::{Database, file_id_timestamp, format_rfc3339, now_rfc3339};
 use crate::transcript::AgentMessage;
 
 /// 行格式版本。
@@ -319,7 +319,11 @@ impl SessionStore {
             let cutoff = if retention_days == 0 {
                 None
             } else {
-                Some(Utc::now() - chrono::Duration::days(i64::from(retention_days)))
+                Some(
+                    Timestamp::now()
+                        .checked_sub(SignedDuration::from_hours(i64::from(retention_days) * 24))
+                        .unwrap_or(Timestamp::MIN),
+                )
             };
 
             let oldest: Option<(String, String, u64)> = {
@@ -338,9 +342,9 @@ impl SessionStore {
                 break;
             };
             let expired = cutoff.as_ref().is_some_and(|cutoff| {
-                DateTime::parse_from_rfc3339(&started_at)
-                    .map(|time| time.with_timezone(&Utc) < *cutoff)
-                    .unwrap_or(false)
+                started_at
+                    .parse::<Timestamp>()
+                    .is_ok_and(|time| time < *cutoff)
             });
             if !over && !expired {
                 break;
@@ -352,7 +356,7 @@ impl SessionStore {
             let conn = self.db.lock();
             conn.execute(
                 "UPDATE transcript_files SET pruned_at = ?1 WHERE file = ?2",
-                params![Utc::now().to_rfc3339(), file],
+                params![now_rfc3339(), file],
             )?;
             removed += file_bytes;
         }
@@ -394,7 +398,7 @@ impl SessionStore {
         first: &[AgentMessage],
         close: Option<&str>,
     ) -> Result<SessionFile> {
-        let started_at = Utc::now();
+        let started_at = Timestamp::now();
         let prefix = "";
         // `create_new` 是原子占位；冲突时换随机后缀重试，避免 exists()+create 的 TOCTOU。
         for attempt in 0..4 {
@@ -406,7 +410,7 @@ impl SessionStore {
             };
             let file = format!(
                 "{prefix}{}-{suffix}.jsonl",
-                started_at.format("%Y%m%dT%H%M%SZ")
+                started_at.strftime("%Y%m%dT%H%M%SZ")
             );
             match self.create_named(file, file_id, prev_file, started_at, first, close) {
                 Ok(info) => return Ok(info),
@@ -430,7 +434,7 @@ impl SessionStore {
         file: String,
         file_id: String,
         prev_file: Option<&str>,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
         first: &[AgentMessage],
         close: Option<&str>,
     ) -> Result<SessionFile> {
@@ -440,7 +444,7 @@ impl SessionStore {
             "kind": "header",
             "file_id": file_id,
             "prev_file": prev_file,
-            "created_at": started_at.to_rfc3339(),
+            "created_at": format_rfc3339(started_at),
             // 建分段时的配置，只作记录：读取看每一行自己与当前配置（见 `envelope::plain_payload`）。
             "encryption": match self.encryption {
                 EncryptionMode::XChaCha20Poly1305 => "xchacha20poly1305",
@@ -470,7 +474,7 @@ impl SessionStore {
                 file: file.clone(),
                 file_id: file_id.clone(),
                 prev_file: prev_file.map(str::to_owned),
-                started_at: started_at.to_rfc3339(),
+                started_at: format_rfc3339(started_at),
                 ended_at: None,
                 message_count: first.len() as u64,
                 bytes,
@@ -480,7 +484,7 @@ impl SessionStore {
             if let Some(close) = close {
                 tx.execute(
                     "UPDATE transcript_files SET ended_at = ?1 WHERE file = ?2",
-                    params![Utc::now().to_rfc3339(), close],
+                    params![now_rfc3339(), close],
                 )?;
             }
             tx.execute(
@@ -623,7 +627,7 @@ fn new_file_id() -> String {
     let _ = getrandom::fill(&mut suffix);
     format!(
         "{}-{}",
-        Utc::now().format("%Y%m%dT%H%M%S%.fZ"),
+        file_id_timestamp(Timestamp::now()),
         hex::encode(suffix)
     )
 }
@@ -932,7 +936,7 @@ mod tests {
             let conn = store.db.lock();
             conn.execute(
                 "UPDATE transcript_files SET started_at = ?1, ended_at = ?1 WHERE ended_at IS NOT NULL",
-                params![(Utc::now() - chrono::Duration::days(100)).to_rfc3339()],
+                params![format_rfc3339(Timestamp::now() - SignedDuration::from_hours(100 * 24))],
             )
             .unwrap();
         }

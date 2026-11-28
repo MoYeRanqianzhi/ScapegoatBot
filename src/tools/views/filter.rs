@@ -23,7 +23,12 @@ pub(super) fn matches_message(
     // 正文小写化只在真的有 `contains:` 时做一次。
     let mut text: Option<String> = None;
     // 本地日期同理，按需计算。
-    let date = || message.time.with_timezone(&chrono::Local).date_naive();
+    let date = || {
+        message
+            .time
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .date()
+    };
     filter.terms().iter().all(|term| match term {
         FilterTerm::State(want) => state == Some(*want),
         FilterTerm::From(qq) => message.sender.qq == Some(*qq),
@@ -149,7 +154,7 @@ mod tests {
                 card: String::new(),
                 role: "member".to_owned(),
             },
-            time: chrono::Utc::now(),
+            time: Timestamp::now(),
             segments: all,
             reply_to: None,
             is_self: false,
@@ -190,7 +195,7 @@ mod tests {
     #[test]
     fn terms_combine_with_and() {
         let msg = message("Deploy the RELEASE today", Vec::new());
-        let today = chrono::Local::now().date_naive();
+        let today = jiff::ZonedDateTime::now().date();
         let yes = filter(&format!(
             "from:10001 contains:\"the release\" after:{today} before:{today} unread"
         ));
@@ -199,7 +204,7 @@ mod tests {
         assert!(!matches_message(&yes, &msg, Some(InboxState::Read), 1));
         assert!(!matches_message(&yes, &msg, None, 1));
         assert!(!matches_message(&filter("from:10002"), &msg, None, 1));
-        let tomorrow = today.succ_opt().unwrap();
+        let tomorrow = today.tomorrow().unwrap();
         assert!(!matches_message(
             &filter(&format!("after:{tomorrow}")),
             &msg,

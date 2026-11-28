@@ -137,8 +137,8 @@ pub fn spawn(config: ReviewerConfig) {
                 if config.queue.running_turns().await > 0 {
                     continue;
                 }
-                let idle_for =
-                    chrono::Utc::now().timestamp() - config.last_activity.load(Ordering::Relaxed);
+                let idle_for = crate::storage::unix_seconds(jiff::Timestamp::now())
+                    - config.last_activity.load(Ordering::Relaxed);
                 let too_soon = last_review.is_some_and(|at| at.elapsed() < interval);
                 if idle_for < idle.as_secs() as i64 || too_soon {
                     continue;

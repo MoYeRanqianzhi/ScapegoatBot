@@ -139,7 +139,7 @@ impl MessageFilter {
 mod tests {
     use super::*;
     use crate::qq::event::{ChatId, Segment, Sender};
-    use chrono::Utc;
+    use jiff::Timestamp;
     use serde_json::Value;
 
     fn message(group: u64, user: u64, text: &str) -> QqMessage {
@@ -152,7 +152,7 @@ mod tests {
                 card: String::new(),
                 role: "member".to_owned(),
             },
-            time: Utc::now(),
+            time: Timestamp::now(),
             segments: vec![Segment::Text {
                 text: text.to_owned(),
             }],

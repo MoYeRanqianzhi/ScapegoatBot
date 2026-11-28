@@ -43,9 +43,11 @@ fn run_with_paths(
     let agents_dir = paths.resolve(&loaded.config.swarm.agents_dir, &loaded.dir);
 
     let output = output.unwrap_or_else(|| {
-        paths
-            .backups_dir()
-            .join(chrono::Local::now().format("%Y%m%dT%H%M%S").to_string())
+        paths.backups_dir().join(
+            jiff::ZonedDateTime::now()
+                .strftime("%Y%m%dT%H%M%S")
+                .to_string(),
+        )
     });
     let output = prepare_output(
         output,

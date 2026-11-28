@@ -110,7 +110,7 @@ impl super::VfsStore {
         let trash_root = self
             .lookup(&tx, &trash)?
             .ok_or_else(|| VfsError::Storage("/trash is missing".to_owned()))?;
-        let stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+        let stamp = Timestamp::now().strftime("%Y%m%d-%H%M%S").to_string();
         let base = format!("{stamp}-{}", row.name);
         let mut candidate = base.clone();
         let mut suffix = 2;
@@ -457,7 +457,7 @@ impl super::VfsStore {
         // 0 表示对应的上限不启用。
         let byte_cap = self.quota.max_total_bytes() / 10;
         let node_cap = self.quota.max_nodes() / 10;
-        let cutoff = Utc::now() - chrono::Duration::days(TRASH_RETENTION_DAYS);
+        let cutoff = Timestamp::now() - SignedDuration::from_hours(TRASH_RETENTION_DAYS * 24);
 
         let mut deleted = Vec::new();
         let mut bytes = trash_bytes;
@@ -465,7 +465,7 @@ impl super::VfsStore {
         for (id, trashed_at) in entries {
             let expired = trashed_at
                 .as_deref()
-                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                .and_then(|value| value.parse::<Timestamp>().ok())
                 .is_some_and(|time| time < cutoff);
             let over_bytes = byte_cap != 0 && bytes > byte_cap;
             let over_nodes = node_cap != 0 && nodes > node_cap;

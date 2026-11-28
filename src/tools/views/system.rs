@@ -61,10 +61,13 @@ impl Views {
             out.push_str(&format!("estop: {}\n", estop.exists()));
         }
         if let Some(started) = self.context.started_at {
-            out.push_str(&format!("started_at: {}\n", started.to_rfc3339()));
+            out.push_str(&format!(
+                "started_at: {}\n",
+                crate::storage::format_rfc3339(started)
+            ));
             out.push_str(&format!(
                 "uptime_secs: {}\n",
-                (Utc::now() - started).num_seconds().max(0)
+                Timestamp::now().duration_since(started).as_secs().max(0)
             ));
         }
         out

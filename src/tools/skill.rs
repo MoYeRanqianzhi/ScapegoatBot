@@ -9,9 +9,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
-use crate::storage::Database;
+use crate::storage::{Database, format_rfc3339, now_rfc3339};
 use crate::transcript::ToolResult;
 use crate::vfs::sqlite::VfsStore;
 use crate::vfs::{FileContent, VfsPath};
@@ -41,7 +42,7 @@ impl SkillTool {
         let Some(db) = &self.db else {
             return;
         };
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = now_rfc3339();
         let conn = db.lock();
         let _ = conn.execute(
             "INSERT INTO skill_usage (name, last_used, uses) VALUES (?1, ?2, 1)
@@ -159,14 +160,14 @@ pub fn curate(
         return Ok(report);
     }
     let interval_hours = config.curator_interval_hours.max(1) as i64;
-    let interval = chrono::Duration::hours(interval_hours);
-    let now = chrono::Utc::now();
+    let interval = SignedDuration::from_hours(interval_hours);
+    let now = Timestamp::now();
     let last_run = db
         .meta_get("skills.curator.last_run")?
         .and_then(|bytes| String::from_utf8(bytes).ok());
     if let Some(last) = &last_run
-        && let Ok(last) = chrono::DateTime::parse_from_rfc3339(last)
-        && now.signed_duration_since(last.with_timezone(&chrono::Utc)) < interval
+        && let Ok(last) = last.parse::<Timestamp>()
+        && now.duration_since(last) < interval
     {
         report.skipped = Some("interval has not elapsed".to_owned());
         return Ok(report);
@@ -197,7 +198,7 @@ pub fn curate(
 
     let archive = VfsPath::parse("/skills/.archive").expect("valid path");
     vfs.mkdir_all(&archive)?;
-    let cutoff = (now - interval).to_rfc3339();
+    let cutoff = format_rfc3339(now.checked_sub(interval).unwrap_or(Timestamp::MIN));
     for entry in &skills {
         let name = entry.path.file_name().unwrap_or_default().to_owned();
         let pinned = vfs
@@ -235,7 +236,7 @@ pub fn curate(
         }
     }
 
-    db.meta_set("skills.curator.last_run", now.to_rfc3339().as_bytes())?;
+    db.meta_set("skills.curator.last_run", format_rfc3339(now).as_bytes())?;
     Ok(report)
 }
 
@@ -244,8 +245,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::storage::Database;
     use crate::storage::crypto::MasterKey;
+    use crate::storage::{Database, format_rfc3339};
     use crate::vfs::Vfs;
     use crate::vfs::quota::Limits;
 
@@ -334,11 +335,11 @@ mod tests {
         .unwrap();
 
         // 距上次运行 200 小时，超过 168 小时的默认间隔。
-        let last_run = (chrono::Utc::now() - chrono::Duration::hours(200)).to_rfc3339();
+        let last_run = format_rfc3339(Timestamp::now() - SignedDuration::from_hours(200));
         db.meta_set("skills.curator.last_run", last_run.as_bytes())
             .unwrap();
         // old 技能 500 小时未使用；pinned 未使用但有 pin 标记。
-        let old = (chrono::Utc::now() - chrono::Duration::hours(500)).to_rfc3339();
+        let old = format_rfc3339(Timestamp::now() - SignedDuration::from_hours(500));
         db.lock()
             .execute(
                 "INSERT INTO skill_usage (name, last_used, uses) VALUES ('old', ?1, 1)",

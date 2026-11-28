@@ -90,7 +90,7 @@ pub fn record(
             score,
             backend,
             reason,
-            chrono::Utc::now().to_rfc3339()
+            crate::storage::now_rfc3339()
         ],
     )?;
     Ok(conn.last_insert_rowid())

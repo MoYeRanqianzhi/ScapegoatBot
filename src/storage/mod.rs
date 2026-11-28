@@ -10,6 +10,7 @@ pub mod crypto;
 pub(crate) mod envelope;
 pub mod messages;
 
+use jiff::{Timestamp, fmt::temporal::DateTimePrinter, tz::Offset};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -560,7 +561,7 @@ impl Database {
         conn.execute(
             "INSERT INTO media_origins (origin, chat, seen_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(origin) DO NOTHING",
-            params![origin, chat, chrono::Utc::now().timestamp()],
+            params![origin, chat, unix_seconds(Timestamp::now())],
         )?;
         Ok(())
     }
@@ -651,14 +652,150 @@ pub fn verify_canary(key: &MasterKey, sealed: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
-/// RFC3339 UTC 时间戳，所有 `created_at` 统一用这个格式。
+/// RFC 3339 UTC 时间戳，所有 `created_at` 统一用这个格式。
 pub fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339()
+    format_rfc3339(Timestamp::now())
+}
+
+/// 数据库及明文信封用 `+00:00` 而不是 `Z`；一些 SQLite 查询按字符串排序或比较。
+pub(crate) fn format_rfc3339(timestamp: Timestamp) -> String {
+    format_rfc3339_with_offset(timestamp, Offset::UTC)
+}
+
+pub(crate) fn format_rfc3339_with_offset(timestamp: Timestamp, offset: Offset) -> String {
+    DateTimePrinter::new()
+        .precision(Some(timestamp_precision(timestamp)))
+        .timestamp_with_offset_to_string(&timestamp, offset)
+}
+
+/// 小数秒按旧格式写成整组毫秒、微秒或纳秒；不逐位精简尾零。
+pub(crate) fn timestamp_precision(timestamp: Timestamp) -> u8 {
+    let nanos = timestamp.subsec_nanosecond();
+    if nanos == 0 {
+        0
+    } else if nanos % 1_000_000 == 0 {
+        3
+    } else if nanos % 1_000 == 0 {
+        6
+    } else {
+        9
+    }
+}
+
+/// 会话和消息的文件 id 保留相同的 UTC 前缀；不能把它当作同一秒内的排序键。
+pub(crate) fn file_id_timestamp(timestamp: Timestamp) -> String {
+    let format = match timestamp_precision(timestamp) {
+        0 => "%Y%m%dT%H%M%SZ",
+        3 => "%Y%m%dT%H%M%S%.3fZ",
+        6 => "%Y%m%dT%H%M%S%.6fZ",
+        _ => "%Y%m%dT%H%M%S%.9fZ",
+    };
+    timestamp.strftime(format).to_string()
+}
+
+/// 回合缓冲与隔离文件总是用恰好三位小数秒，整秒也保留 `.000`。
+pub(crate) fn file_timestamp_millis(timestamp: Timestamp) -> String {
+    timestamp.strftime("%Y%m%dT%H%M%S%.3fZ").to_string()
+}
+
+/// Unix 整数时间向下取整，不能把纪元前的零头截到下一秒或下一毫秒。
+pub(crate) fn unix_seconds(timestamp: Timestamp) -> i64 {
+    timestamp.as_second() - i64::from(timestamp.subsec_nanosecond() < 0)
+}
+
+pub(crate) fn unix_millis(timestamp: Timestamp) -> i64 {
+    timestamp.as_millisecond() - i64::from(timestamp.subsec_nanosecond() % 1_000_000 < 0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rfc3339_retains_offsets_and_precision_in_storage() {
+        for (utc, z, offset) in [
+            (
+                "2026-11-28T13:36:06+00:00",
+                "2026-11-28T13:36:06Z",
+                "2026-11-28T19:06:06+05:30",
+            ),
+            (
+                "2026-11-28T13:36:06.120+00:00",
+                "2026-11-28T13:36:06.120Z",
+                "2026-11-28T19:06:06.120+05:30",
+            ),
+            (
+                "2026-11-28T13:36:06.123450+00:00",
+                "2026-11-28T13:36:06.123450Z",
+                "2026-11-28T19:06:06.123450+05:30",
+            ),
+            (
+                "2026-11-28T13:36:06.123456789+00:00",
+                "2026-11-28T13:36:06.123456789Z",
+                "2026-11-28T19:06:06.123456789+05:30",
+            ),
+        ] {
+            let time: Timestamp = z.parse().unwrap();
+            assert_eq!(format_rfc3339(time), utc);
+            assert_eq!(utc.parse::<Timestamp>().unwrap(), time);
+            assert_eq!(offset.parse::<Timestamp>().unwrap(), time);
+        }
+    }
+
+    #[test]
+    fn filenames_keep_legacy_date_and_fraction_shapes() {
+        let base = "2026-11-28T13:36:06Z";
+        for (time, id, millis) in [
+            (base, "20261128T133606Z", "20261128T133606.000Z"),
+            (
+                "2026-11-28T13:36:06.120Z",
+                "20261128T133606.120Z",
+                "20261128T133606.120Z",
+            ),
+            (
+                "2026-11-28T13:36:06.123450Z",
+                "20261128T133606.123450Z",
+                "20261128T133606.123Z",
+            ),
+            (
+                "2026-11-28T13:36:06.123456789Z",
+                "20261128T133606.123456789Z",
+                "20261128T133606.123Z",
+            ),
+        ] {
+            let time = time.parse().unwrap();
+            assert_eq!(file_id_timestamp(time), id);
+            assert_eq!(file_timestamp_millis(time), millis);
+        }
+        let time: Timestamp = base.parse().unwrap();
+        assert_eq!(
+            time.strftime("%Y%m%d-%H%M%S").to_string(),
+            "20261128-133606"
+        );
+        assert_eq!(
+            time.strftime("%Y%m%dT%H%M%SZ").to_string(),
+            "20261128T133606Z"
+        );
+        let local = time.in_tz("Asia/Shanghai").unwrap();
+        assert_eq!(
+            local.strftime("%Y%m%dT%H%M%S").to_string(),
+            "20261128T213606"
+        );
+        assert_eq!(
+            local.strftime("%Y-%m-%d %H:%M:%S").to_string(),
+            "2026-11-28 21:36:06"
+        );
+    }
+
+    #[test]
+    fn persisted_unix_seconds_and_millis_floor_fractional_instants() {
+        let instant = "2026-11-28T13:36:06.123456789Z".parse().unwrap();
+        assert_eq!(unix_seconds(instant), 1_795_872_966);
+        assert_eq!(unix_millis(instant), 1_795_872_966_123);
+        let before_epoch = "1969-12-31T23:59:59.999999999Z".parse().unwrap();
+        assert_eq!(unix_seconds(before_epoch), -1);
+        assert_eq!(unix_millis(before_epoch), -1);
+    }
 
     fn key() -> MasterKey {
         MasterKey::from_bytes([3u8; 32])

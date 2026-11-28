@@ -19,7 +19,7 @@
 //! 值里含空白时用双引号包住：`contains:"发布 计划"`；引号内 `\"` 表示引号本身、
 //! `\\` 表示反斜杠。
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use crate::storage::messages::InboxState;
 
@@ -41,9 +41,9 @@ pub enum FilterTerm {
     /// 文本包含子串；解析时已转成小写，比较时对正文同样转小写。
     Contains(String),
     /// 本地日期不早于这一天。
-    After(NaiveDate),
+    After(Date),
     /// 本地日期不晚于这一天。
-    Before(NaiveDate),
+    Before(Date),
 }
 
 impl std::fmt::Display for FilterTerm {
@@ -182,8 +182,8 @@ fn parse_term(token: &str) -> Result<FilterTerm, String> {
 }
 
 /// `YYYY-MM-DD`；`2026-02-30` 这类不存在的日期同样报错。
-fn parse_date(key: &str, value: &str) -> Result<NaiveDate, String> {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d")
+fn parse_date(key: &str, value: &str) -> Result<Date, String> {
+    Date::strptime("%Y-%m-%d", value)
         .map_err(|_| format!("{key} expects a date like 2026-11-08, not {value:?}"))
 }
 
@@ -203,7 +203,7 @@ mod tests {
                 FilterTerm::From(10001),
                 // 值转成小写，引号内的空白保留。
                 FilterTerm::Contains("hello world".to_owned()),
-                FilterTerm::After(NaiveDate::from_ymd_opt(2026, 11, 1).unwrap()),
+                FilterTerm::After(Date::new(2026, 11, 1).unwrap()),
             ]
         );
         assert!(filter.needs_state());

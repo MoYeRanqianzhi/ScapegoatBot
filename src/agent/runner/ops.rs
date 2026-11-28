@@ -114,7 +114,7 @@ impl crate::tools::api::AgentOps for RuntimeOps {
             .unwrap_or("flagged by the agent");
         let name = format!(
             "/quarantine/{}-{}.md",
-            chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ"),
+            crate::storage::file_timestamp_millis(jiff::Timestamp::now()),
             std::process::id()
         );
         let path = crate::vfs::VfsPath::parse(&name).map_err(|error| error.to_string())?;

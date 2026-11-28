@@ -196,7 +196,7 @@ fn new_request_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let millis = chrono::Utc::now().timestamp_millis();
+    let millis = crate::storage::unix_millis(jiff::Timestamp::now());
     format!("{millis}-{}-{seq}", std::process::id())
 }
 

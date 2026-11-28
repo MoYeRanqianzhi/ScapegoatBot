@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use chrono::Local;
+use jiff::ZonedDateTime;
 use tokio::sync::Mutex;
 
 use crate::config::BudgetConfig;
@@ -189,7 +189,7 @@ impl Budget {
     }
 
     fn day(&self) -> String {
-        Local::now().format("%Y-%m-%d").to_string()
+        ZonedDateTime::now().strftime("%Y-%m-%d").to_string()
     }
 }
 

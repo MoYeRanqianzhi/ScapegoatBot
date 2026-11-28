@@ -455,7 +455,9 @@ impl Runner {
             origin_chat: chat.to_string(),
             owner_qq: self.config.owner_qq,
             master_qq: self.config.master_qq,
-            current_time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            current_time: jiff::ZonedDateTime::now()
+                .strftime("%Y-%m-%d %H:%M:%S")
+                .to_string(),
             model: slot.reference.clone(),
             thinking_level: slot.thinking.effort.clone().unwrap_or_default(),
             current_session: session,
@@ -578,7 +580,7 @@ impl Runner {
         let turn_id = new_turn_id();
 
         self.config.last_activity.store(
-            chrono::Utc::now().timestamp(),
+            crate::storage::unix_seconds(jiff::Timestamp::now()),
             std::sync::atomic::Ordering::Relaxed,
         );
 
@@ -1064,7 +1066,7 @@ mod tests {
                 card: String::new(),
                 role: "member".to_owned(),
             },
-            time: chrono::Utc::now(),
+            time: jiff::Timestamp::now(),
             segments: vec![Segment::Text {
                 text: text.to_owned(),
             }],

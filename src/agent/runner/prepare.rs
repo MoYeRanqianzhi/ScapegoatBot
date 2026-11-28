@@ -66,11 +66,11 @@ impl Runner {
         }
         sessions.append(&inbound)?;
         for message in &accepted {
-            if let Err(error) =
-                self.deps
-                    .messages
-                    .set_cursor(chat, message.message_id, &message.time.to_rfc3339())
-            {
+            if let Err(error) = self.deps.messages.set_cursor(
+                chat,
+                message.message_id,
+                &crate::storage::format_rfc3339(message.time),
+            ) {
                 warn!(%error, "cannot update chat cursor");
             }
         }

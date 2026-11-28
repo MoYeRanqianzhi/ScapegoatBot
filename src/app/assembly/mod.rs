@@ -151,7 +151,9 @@ pub(super) async fn build_agent(input: AgentInputs<'_>) -> Result<Option<Arc<Age
     .await;
 
     // 后台复盘据此判断空闲；runner 每个回合更新它。
-    let last_activity = Arc::new(AtomicI64::new(chrono::Utc::now().timestamp()));
+    let last_activity = Arc::new(AtomicI64::new(crate::storage::unix_seconds(
+        jiff::Timestamp::now(),
+    )));
     let memory_model =
         memory_review_model(&config.memory, input.models, input.auth, &providers.meter);
     let runner = build_runner(
@@ -257,7 +259,7 @@ fn build_views(input: &AgentInputs<'_>) -> Arc<Views> {
             gate: Some(Arc::clone(&input.gate)),
             ai_enabled: Some(Arc::clone(&input.ai_enabled)),
             estop_file: Some(input.estop_file.clone()),
-            started_at: Some(chrono::Utc::now()),
+            started_at: Some(jiff::Timestamp::now()),
             db: Some(Arc::clone(&input.db)),
             key: Some(Arc::clone(&input.key)),
             receive_scopes: input.loaded.config.agent.receive_scopes.clone(),

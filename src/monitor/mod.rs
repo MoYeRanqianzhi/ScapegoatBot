@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
-use chrono::{DateTime, Local};
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use tracing::{debug, warn};
@@ -148,7 +148,7 @@ struct Monitor {
     deliver_as: DeliverAs,
     min_interval: Duration,
     max_events: u64,
-    expires_at: Option<DateTime<Local>>,
+    expires_at: Option<ZonedDateTime>,
     one_shot: bool,
     /// 只在 agent 空闲时投递。
     idle_only: bool,
@@ -268,14 +268,13 @@ impl MonitorManager {
             validate_when(when).map_err(|error| anyhow::anyhow!("monitor {name:?}: {error}"))?;
         }
         // 过期时刻先算出来：参数来自模型与配置，时长再大也只能报错，不能让
-        // `DateTime + Duration` 溢出 panic（release 是 panic = "abort"，会带走整个进程）。
+        // `ZonedDateTime + Duration` 溢出 panic（release 是 panic = "abort"，会带走整个进程）。
         let expires_at = match expires {
             None => None,
             Some(duration) => Some(
-                chrono::Duration::from_std(duration)
-                    .ok()
-                    .and_then(|duration| Local::now().checked_add_signed(duration))
-                    .ok_or_else(|| anyhow::anyhow!("monitor {name:?}: expires is too far away"))?,
+                ZonedDateTime::now()
+                    .checked_add(duration)
+                    .map_err(|_| anyhow::anyhow!("monitor {name:?}: expires is too far away"))?,
             ),
         };
         if let Some(db) = self.db.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -351,7 +350,7 @@ impl MonitorManager {
                     "max_events": monitor.max_events,
                     "one_shot": monitor.one_shot,
                     "origin": monitor.origin.as_str(),
-                    "expires_at": monitor.expires_at.map(|time| time.to_rfc3339()),
+                    "expires_at": monitor.expires_at.as_ref().map(|time| crate::storage::format_rfc3339_with_offset(time.timestamp(), time.offset())),
                 })
             })
             .collect();
@@ -378,7 +377,8 @@ impl MonitorManager {
         if monitor.cancelled.load(Ordering::SeqCst)
             || monitor
                 .expires_at
-                .is_some_and(|deadline| Local::now() > deadline)
+                .as_ref()
+                .is_some_and(|deadline| ZonedDateTime::now() > *deadline)
         {
             anyhow::bail!("monitor {name:?} is no longer deliverable");
         }
@@ -628,7 +628,7 @@ mod tests {
         assert!(deliveries.iter().all(|delivery| !delivery.owner_intent));
     }
 
-    /// 模型可以写任意大的 `expires`；以前 `Local::now() + duration` 溢出会 panic，
+    /// 模型可以写任意大的 `expires`；用未检查的加法，溢出会 panic，
     /// release 下 `panic = "abort"` 会直接带走守护进程。
     #[tokio::test]
     async fn absurd_expiry_is_an_error_not_a_panic() {

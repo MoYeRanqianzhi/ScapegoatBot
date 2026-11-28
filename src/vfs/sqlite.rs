@@ -16,13 +16,13 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::Utc;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use crate::config::StorageConfig;
-use crate::storage::Database;
 use crate::storage::crypto::MasterKey;
+use crate::storage::{Database, now_rfc3339 as now};
 
 use super::path::{VfsPath, is_dynamic};
 use super::quota::{Limits, Quota};
@@ -605,10 +605,6 @@ impl NodeRow {
             trash_origin: row.get(12)?,
         })
     }
-}
-
-fn now() -> String {
-    Utc::now().to_rfc3339()
 }
 
 /// SHA-256 十六进制摘要。
@@ -1440,7 +1436,9 @@ mod tests {
         // 手动把 trashed_at 改成 31 天前，触发保留期清理。
         {
             let conn = store.db.lock();
-            let old = (Utc::now() - chrono::Duration::days(31)).to_rfc3339();
+            let old = crate::storage::format_rfc3339(
+                Timestamp::now() - SignedDuration::from_hours(31 * 24),
+            );
             conn.execute(
                 "UPDATE vfs_nodes SET trashed_at = ?1 WHERE name = ?2",
                 params![old, trashed.file_name().unwrap()],

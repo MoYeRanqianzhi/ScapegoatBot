@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Result;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::config::SwarmConfig;
@@ -260,7 +260,7 @@ pub struct AgentInstance {
     pub id: String,
     pub label: String,
     pub kind: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// 续聊时复用，避免自定义定义在第二轮丢失。
     system: String,
     tools: Vec<&'static str>,
@@ -510,7 +510,7 @@ impl AgentHub {
             id: id.clone(),
             label: label.clone(),
             kind: kind.to_owned(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             system: system.clone(),
             tools: tools.clone(),
             local_only,
@@ -699,7 +699,7 @@ impl AgentHub {
                 "status": status.as_str(),
                 "error": match &status { InstanceStatus::Failed(error) => Some(error.clone()), _ => None },
                 "result": *instance.result.lock().await,
-                "created_at": instance.created_at.to_rfc3339(),
+                "created_at": crate::storage::format_rfc3339(instance.created_at),
             }));
         }
         out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));

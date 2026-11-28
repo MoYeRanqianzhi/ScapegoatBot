@@ -12,7 +12,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::{SignedDuration, Timestamp, fmt::temporal::DateTimePrinter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -140,7 +140,8 @@ pub struct QqMessage {
     pub message_id: i64,
     pub chat: ChatId,
     pub sender: Sender,
-    pub time: DateTime<Utc>,
+    #[serde(serialize_with = "serialize_message_time")]
+    pub time: Timestamp,
     pub segments: Vec<Segment>,
     pub reply_to: Option<i64>,
     /// 是否为 agent 自己发出的。
@@ -357,11 +358,7 @@ fn parse_message(data: &Value, sent_event: bool) -> Option<QqMessage> {
             .to_owned(),
     };
 
-    let timestamp = data.get("time").and_then(Value::as_i64).unwrap_or(0);
-    let time = Utc
-        .timestamp_opt(timestamp, 0)
-        .single()
-        .unwrap_or_else(Utc::now);
+    let time = receive_event_time(data.get("time"), Timestamp::now());
 
     let segments = parse_segments(data.get("message"));
     let reply_to = segments.iter().find_map(|segment| match segment {
@@ -379,6 +376,30 @@ fn parse_message(data: &Value, sent_event: bool) -> Option<QqMessage> {
         is_self: from_self,
         raw: data.clone(),
     })
+}
+
+/// 不可信的 OneBot 秒数不能让消息进入错误的归档分区；只允许至多一天的时钟超前。
+fn receive_event_time(raw: Option<&Value>, received: Timestamp) -> Timestamp {
+    if let Some(time) = raw
+        .and_then(Value::as_i64)
+        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+        && time.duration_since(received) <= SignedDuration::from_hours(24)
+    {
+        return time;
+    }
+    tracing::debug!(raw_time = ?raw, "unusable OneBot timestamp; using receive time");
+    received
+}
+
+/// 加密或明文负载里的旧消息字段用 `Z`，不同于外层信封和 SQL 的 `+00:00`。
+fn serialize_message_time<S: serde::Serializer>(
+    time: &Timestamp,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let text = DateTimePrinter::new()
+        .precision(Some(crate::storage::timestamp_precision(*time)))
+        .timestamp_to_string(time);
+    serializer.serialize_str(&text)
 }
 
 pub(crate) fn parse_segments(message: Option<&Value>) -> Vec<Segment> {
@@ -487,12 +508,7 @@ impl QqNotice {
             other => format!("[{other}]"),
         };
         let text = with_event_details(summary, &self.raw);
-        let time = self
-            .raw
-            .get("time")
-            .and_then(Value::as_i64)
-            .and_then(|seconds| Utc.timestamp_opt(seconds, 0).single())
-            .unwrap_or_else(Utc::now);
+        let time = receive_event_time(self.raw.get("time"), Timestamp::now());
         Some(QqMessage {
             message_id: synthetic_event_id(),
             chat,
@@ -544,7 +560,7 @@ impl QqRequest {
                 card: String::new(),
                 role: String::new(),
             },
-            time: Utc::now(),
+            time: Timestamp::now(),
             segments: vec![Segment::Text {
                 text: with_event_details(summary, &self.raw),
             }],
@@ -576,7 +592,7 @@ pub fn unknown_to_inbox_message(name: &str, data: &Value) -> Option<QqMessage> {
             card: String::new(),
             role: String::new(),
         },
-        time: Utc::now(),
+        time: Timestamp::now(),
         segments: vec![Segment::Text {
             text: with_event_details(summary, data),
         }],
@@ -588,7 +604,7 @@ pub fn unknown_to_inbox_message(name: &str, data: &Value) -> Option<QqMessage> {
 
 /// 本地合成的消息 id：负数，避免与 NapCat 分配的 id 冲突（按微秒取值）。
 pub(crate) fn synthetic_event_id() -> i64 {
-    -(Utc::now().timestamp_micros().unsigned_abs() as i64).max(1)
+    -((Timestamp::now().as_nanosecond().div_euclid(1_000) as i64).unsigned_abs() as i64).max(1)
 }
 
 fn parse_request(name: &str, data: &Value) -> QqRequest {
@@ -649,6 +665,66 @@ mod tests {
             "hello @10000[image: https://example.com/a.png]"
         );
         assert!(!message.is_self);
+    }
+
+    fn assert_receives_unusable_time(raw: Option<Value>) {
+        let mut data = group_message();
+        if let Some(value) = raw {
+            data["time"] = value;
+        } else {
+            data.as_object_mut().unwrap().remove("time");
+        }
+        let before = Timestamp::now();
+        let QqEvent::Message(message) = normalize("message.group.normal", &data) else {
+            panic!("expected message");
+        };
+        assert!(
+            (before..=Timestamp::now()).contains(&message.time),
+            "received {} for raw time {:?}",
+            message.time,
+            data.get("time"),
+        );
+
+        let before = Timestamp::now();
+        let notice = parse_notice("notice.group_recall", &data)
+            .to_inbox_message()
+            .unwrap();
+        assert!((before..=Timestamp::now()).contains(&notice.time));
+    }
+
+    #[test]
+    fn unusable_time_missing() {
+        assert_receives_unusable_time(None);
+    }
+
+    #[test]
+    fn unusable_time_not_an_integer() {
+        assert_receives_unusable_time(Some(json!(1.25)));
+    }
+
+    #[test]
+    fn unusable_time_out_of_range() {
+        assert_receives_unusable_time(Some(json!(253402300800_i64)));
+    }
+
+    #[test]
+    fn unusable_time_two_days_in_the_future() {
+        assert_receives_unusable_time(Some(json!(
+            crate::storage::unix_seconds(Timestamp::now()) + 2 * 24 * 3600
+        )));
+    }
+
+    #[test]
+    fn onebot_time_at_future_limit_and_epoch_are_accepted() {
+        let received: Timestamp = "2026-11-28T13:36:06Z".parse().unwrap();
+        let epoch = receive_event_time(Some(&json!(0)), received);
+        assert_eq!(epoch, "1970-01-01T00:00:00Z".parse().unwrap());
+        let boundary = receive_event_time(Some(&json!(1795959366_i64)), received);
+        assert_eq!(boundary, "2026-11-29T13:36:06Z".parse().unwrap());
+        assert_eq!(
+            receive_event_time(Some(&json!(1795959367_i64)), received),
+            received
+        );
     }
 
     #[test]

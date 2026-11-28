@@ -275,7 +275,7 @@ mod tests {
                 card: String::new(),
                 role: String::new(),
             },
-            time: chrono::Utc::now(),
+            time: jiff::Timestamp::now(),
             segments,
             reply_to: None,
             is_self: true,

@@ -109,7 +109,7 @@ impl Drop for InstanceLock {
 }
 
 pub(super) fn write_sentinel(path: &Path) -> Result<()> {
-    std::fs::write(path, chrono::Utc::now().to_rfc3339())
+    std::fs::write(path, crate::storage::now_rfc3339())
         .with_context(|| format!("cannot create {}", path.display()))
 }
 

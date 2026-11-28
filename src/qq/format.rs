@@ -9,17 +9,15 @@
 //! ```
 //! 时间使用主人本地时区，精确到秒。
 
-use chrono::Local;
+use jiff::tz::TimeZone;
 use napcat_link::MessageSegment;
 
 use super::event::QqMessage;
 
 /// 渲染单条入站消息。
 pub fn render_inbound(message: &QqMessage) -> String {
-    let time = message
-        .time
-        .with_timezone(&Local)
-        .format("%Y-%m-%d %H:%M:%S");
+    let local = message.time.to_zoned_datetime(TimeZone::system());
+    let time = local.strftime("%Y-%m-%d %H:%M:%S");
     let mut header = format!("[{} | {} | {}", message.chat, time, message.sender.label());
     let name = message.sender.display_name();
     if !name.is_empty() {
@@ -97,7 +95,7 @@ pub fn to_segments(reply_to: Option<i64>, text: &str) -> Vec<MessageSegment> {
 mod tests {
     use super::*;
     use crate::qq::event::{ChatId, Segment, Sender};
-    use chrono::TimeZone;
+    use jiff::civil::date;
 
     fn message() -> QqMessage {
         QqMessage {
@@ -109,10 +107,11 @@ mod tests {
                 card: String::new(),
                 role: "member".to_owned(),
             },
-            time: Local
-                .with_ymd_and_hms(2026, 10, 29, 21, 4, 3)
+            time: date(2026, 10, 29)
+                .at(21, 4, 3, 0)
+                .to_zoned_datetime(TimeZone::system())
                 .unwrap()
-                .with_timezone(&chrono::Utc),
+                .timestamp(),
             segments: vec![Segment::Text {
                 text: "hello".to_owned(),
             }],

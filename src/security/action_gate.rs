@@ -107,7 +107,7 @@ impl ApprovalQueue {
     }
 
     fn now() -> i64 {
-        chrono::Utc::now().timestamp()
+        crate::storage::unix_seconds(jiff::Timestamp::now())
     }
 
     fn load_from_db(&self) {
@@ -177,7 +177,7 @@ impl ApprovalQueue {
             .unwrap_or(0);
         let id = format!(
             "g{}-{nanos}-{}",
-            chrono::Utc::now().timestamp_millis(),
+            crate::storage::unix_millis(jiff::Timestamp::now()),
             self.counter.fetch_add(1, Ordering::Relaxed) + 1
         );
         let nonce = new_nonce(&id);

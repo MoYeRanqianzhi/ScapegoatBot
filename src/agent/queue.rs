@@ -349,7 +349,7 @@ mod tests {
 
     use super::*;
     use crate::qq::event::Sender;
-    use chrono::Utc;
+    use jiff::Timestamp;
     use serde_json::Value;
 
     #[derive(Default)]
@@ -399,7 +399,7 @@ mod tests {
                 card: String::new(),
                 role: "member".to_owned(),
             },
-            time: Utc::now(),
+            time: Timestamp::now(),
             segments: vec![crate::qq::event::Segment::Text {
                 text: format!("m{id}"),
             }],

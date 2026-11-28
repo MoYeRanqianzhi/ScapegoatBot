@@ -47,7 +47,7 @@ impl Runner {
             "[monitor: {} | {} | {}]\n{}",
             name,
             source,
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S"),
             text
         ));
         self.run_injected("monitor", message, owner_intent).await

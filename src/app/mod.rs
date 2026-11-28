@@ -147,7 +147,7 @@ pub struct Runtime {
     /// NapCat 客户端；开始等 NapCat 时放进来，之后一直是这一个。
     qq: std::sync::OnceLock<Arc<QqClient>>,
     /// 启动时间用于 uptime。
-    started_at: chrono::DateTime<chrono::Utc>,
+    started_at: jiff::Timestamp,
     /// 关闭信号。
     shutdown: watch::Sender<bool>,
     /// 单实例锁；字段本身只为保持文件句柄存活。
@@ -293,7 +293,7 @@ impl Runtime {
             ai_enabled: Arc::new(AtomicBool::new(true)),
             agent: RwLock::new(AgentPhase::WaitingForNapcat),
             qq: std::sync::OnceLock::new(),
-            started_at: chrono::Utc::now(),
+            started_at: jiff::Timestamp::now(),
             shutdown,
             _instance_lock: instance_lock,
         });
@@ -482,8 +482,8 @@ impl Runtime {
         json!({
             "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id(),
-            "started_at": self.started_at.to_rfc3339(),
-            "uptime_secs": (chrono::Utc::now() - self.started_at).num_seconds().max(0),
+            "started_at": crate::storage::format_rfc3339(self.started_at),
+            "uptime_secs": jiff::Timestamp::now().duration_since(self.started_at).as_secs().max(0),
             "home": self.paths.home().display().to_string(),
             "config_path": loaded.path.display().to_string(),
             "schema_version": self.db.schema_version().ok(),

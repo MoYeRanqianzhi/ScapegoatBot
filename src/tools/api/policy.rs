@@ -354,7 +354,7 @@ impl ApiTool {
         let ledger_id = (spec.category == Category::Message).then(|| {
             format!(
                 "api-{}-{}",
-                chrono::Utc::now().timestamp_millis(),
+                crate::storage::unix_millis(jiff::Timestamp::now()),
                 self.counter.fetch_add(1, Ordering::Relaxed)
             )
         });

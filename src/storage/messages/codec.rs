@@ -28,7 +28,7 @@ impl MessageStore {
                 EncryptionMode::XChaCha20Poly1305 => "xchacha20poly1305",
                 EncryptionMode::None => "none",
             },
-            "created_at": Utc::now().to_rfc3339(),
+            "created_at": now_rfc3339(),
             "file_id": file_id,
         });
         let mut file = std::fs::OpenOptions::new()
@@ -62,7 +62,7 @@ impl MessageStore {
             "v": LINE_VERSION,
             "kind": "message",
             "id": message.message_id,
-            "ts": message.time.to_rfc3339(),
+            "ts": format_rfc3339(message.time),
             "scope": scope,
             "peer_id": peer,
             "sender": message.sender.label(),

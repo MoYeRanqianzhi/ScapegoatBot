@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::config::models::ModelsFile;
 use crate::config::{LoadedConfig, SbotConfig};
@@ -88,7 +88,7 @@ pub struct ViewContext {
     pub gate: Option<Arc<Gate>>,
     pub ai_enabled: Option<Arc<AtomicBool>>,
     pub estop_file: Option<PathBuf>,
-    pub started_at: Option<DateTime<Utc>>,
+    pub started_at: Option<Timestamp>,
     pub db: Option<Arc<Database>>,
     pub key: Option<Arc<crate::storage::crypto::MasterKey>>,
     /// 允许读取的 chat；`["*"]` = 全部，空 = 拒绝一切。
@@ -697,7 +697,7 @@ mod tests {
                 card: String::new(),
                 role: "member".to_owned(),
             },
-            time: chrono::Utc::now(),
+            time: Timestamp::now(),
             segments: vec![crate::qq::event::Segment::Text {
                 text: text.to_owned(),
             }],
@@ -741,12 +741,13 @@ mod tests {
 
     /// 2026-11-05 本地正午起每条间隔一秒：同一天、顺序确定。
     fn day_message(chat: ChatId, id: i64, text: &str) -> QqMessage {
-        use chrono::TimeZone;
+        use jiff::{civil::date, tz::TimeZone};
         let mut message = message(chat, id, text);
-        message.time = chrono::Local
-            .with_ymd_and_hms(2026, 11, 5, 12, 0, id as u32)
+        message.time = date(2026, 11, 5)
+            .at(12, 0, id as i8, 0)
+            .to_zoned_datetime(TimeZone::system())
             .unwrap()
-            .with_timezone(&Utc);
+            .timestamp();
         message
     }
 
@@ -1204,16 +1205,17 @@ mod tests {
     /// 有总上限，到了预算的子节点在结果里注明。没有预算时一次搜索会扫完整个历史。
     #[tokio::test]
     async fn searching_message_history_is_budgeted() {
-        use chrono::TimeZone;
+        use jiff::{civil::date, tz::TimeZone};
         let (views, _dir) = views();
         let chat = crate::qq::event::ChatId::Group(42);
         // 三天，每天一条。
         for (id, day) in [(1, 3), (2, 4), (3, 5)] {
             let mut stored = message(chat, id, &format!("needle on day {day}"));
-            stored.time = chrono::Local
-                .with_ymd_and_hms(2026, 11, day, 12, 0, 0)
+            stored.time = date(2026, 11, day)
+                .at(12, 0, 0, 0)
+                .to_zoned_datetime(TimeZone::system())
                 .unwrap()
-                .with_timezone(&chrono::Utc);
+                .timestamp();
             views.messages.append(&stored).unwrap();
         }
         let regex = regex::Regex::new("needle").unwrap();
@@ -1400,7 +1402,7 @@ mod tests {
         let paths: Vec<&str> = listed.iter().map(|entry| entry.path.as_str()).collect();
         assert_eq!(paths, vec!["/messages/groups/1"]);
 
-        let day = format!("{}", chrono::Local::now().format("%Y-%m"));
+        let day = format!("{}", jiff::ZonedDateTime::now().strftime("%Y-%m"));
         assert!(
             scoped
                 .read(&target(&format!("/messages/groups/2/{day}/04.md")))

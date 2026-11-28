@@ -562,7 +562,7 @@ impl Gate {
             &self.hold_file,
             format!(
                 "{} {:?}: {reason}\n",
-                chrono::Utc::now().to_rfc3339(),
+                crate::storage::now_rfc3339(),
                 checkpoint
             ),
         ) {

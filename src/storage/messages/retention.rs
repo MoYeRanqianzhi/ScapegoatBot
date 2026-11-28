@@ -4,12 +4,18 @@ impl MessageStore {
     /// 按年龄与配额清理最旧的完整月份，绝不删除当前月份。
     pub(crate) fn enforce_retention(&self, retention_days: u32) -> Result<CleanupReport> {
         let mut report = CleanupReport::default();
-        let current_month = Local::now().format("%Y-%m").to_string();
+        let now = ZonedDateTime::now();
+        let current_month = now.strftime("%Y-%m").to_string();
         let cutoff_month = if retention_days == 0 {
             None
         } else {
-            let cutoff = Local::now() - chrono::Duration::days(i64::from(retention_days));
-            Some(cutoff.format("%Y-%m").to_string())
+            // 先回退固定的 24 小时时长，再取本地月份；只淘汰严格早于它的整月。
+            let cutoff = now
+                .timestamp()
+                .checked_sub(SignedDuration::from_hours(i64::from(retention_days) * 24))
+                .unwrap_or(Timestamp::MIN)
+                .to_zoned_datetime(now.time_zone().clone());
+            Some(cutoff.strftime("%Y-%m").to_string())
         };
 
         loop {

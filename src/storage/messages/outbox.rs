@@ -3,7 +3,7 @@ use super::*;
 impl MessageStore {
     /// 发送账本：登记意图（发送前）。
     pub(crate) fn begin_send(&self, id: &str, chat: ChatId, intent: &str) -> Result<()> {
-        let now = Utc::now().to_rfc3339();
+        let now = now_rfc3339();
         let conn = self.db.lock();
         conn.execute(
             "INSERT INTO outbound_intents (id, chat, intent, status, created_at, updated_at)
@@ -26,7 +26,7 @@ impl MessageStore {
             "UPDATE outbound_intents
              SET status = ?1, message_id = ?2, updated_at = ?3
              WHERE id = ?4",
-            params![status, message_id, Utc::now().to_rfc3339(), id],
+            params![status, message_id, now_rfc3339(), id],
         )?;
         Ok(())
     }
@@ -36,12 +36,12 @@ impl MessageStore {
     /// 崩溃/超时可能发生在“对方已收到、本地没记下 message_id”之间；不能当作
     /// 失败自动重试，先标记为不确定，交给 agent 查历史后决定。
     pub(crate) fn mark_stale_intents(&self, age_secs: u64) -> Result<u64> {
-        let cutoff = (Utc::now() - chrono::Duration::seconds(age_secs as i64)).to_rfc3339();
+        let cutoff = format_rfc3339(Timestamp::now() - SignedDuration::from_secs(age_secs as i64));
         let conn = self.db.lock();
         let changed = conn.execute(
             "UPDATE outbound_intents SET status = 'unknown', updated_at = ?1
              WHERE status = 'pending' AND created_at < ?2",
-            params![Utc::now().to_rfc3339(), cutoff],
+            params![now_rfc3339(), cutoff],
         )?;
         Ok(changed as u64)
     }

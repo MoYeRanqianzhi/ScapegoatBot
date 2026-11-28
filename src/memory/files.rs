@@ -138,7 +138,7 @@ pub(crate) fn append_review(
     let mut taken: std::collections::HashSet<String> =
         index.lines().filter_map(index_slug).collect();
     let mut lines = index.lines().filter(|line| !line.trim().is_empty()).count();
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let today = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
 
     let mut added = 0;
     for candidate in candidates {

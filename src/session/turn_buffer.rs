@@ -304,7 +304,7 @@ pub fn new_turn_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     format!(
         "{}-{}",
-        chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ"),
+        crate::storage::file_timestamp_millis(jiff::Timestamp::now()),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     )
 }

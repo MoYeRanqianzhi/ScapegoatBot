@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use chrono::{Datelike, Local, Utc};
+use jiff::{SignedDuration, Timestamp, ZonedDateTime, tz::TimeZone};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -33,9 +33,9 @@ use tracing::warn;
 
 use crate::config::EncryptionMode;
 use crate::qq::event::{ChatId, QqMessage};
-use crate::storage::Database;
 use crate::storage::crypto::MasterKey;
 use crate::storage::envelope;
+use crate::storage::{Database, file_id_timestamp, format_rfc3339, now_rfc3339, unix_seconds};
 
 /// 行格式版本。
 const LINE_VERSION: u32 = 1;
@@ -205,10 +205,10 @@ impl MessageStore {
         self.make_room()?;
 
         let (scope, peer) = scope_peer(message.chat);
-        let local = message.time.with_timezone(&Local);
-        let month = local.format("%Y-%m").to_string();
-        let day_number = local.format("%d").to_string();
-        let date = local.format("%Y-%m-%d").to_string();
+        let local = message.time.to_zoned_datetime(TimeZone::system());
+        let month = local.strftime("%Y-%m").to_string();
+        let day_number = local.strftime("%d").to_string();
+        let date = local.strftime("%Y-%m-%d").to_string();
         let relative = format!("messages/{scope}/{peer}/{month}/{day_number}.jsonl");
         let path = self.root.join(&relative);
         if let Some(parent) = path.parent() {
@@ -272,7 +272,7 @@ impl MessageStore {
     /// 把刚写进文件的一行登记进索引：`messages`、收件箱状态、文件的条数与字节数、媒体来源，
     /// 在一个事务里。
     fn index_appended(&self, message: &QqMessage, placement: &Placement<'_>) -> Result<()> {
-        let now = Utc::now().to_rfc3339();
+        let now = now_rfc3339();
         let mut conn = self.db.lock();
         let tx = conn.transaction()?;
         tx.execute(
@@ -284,7 +284,7 @@ impl MessageStore {
                 message.chat.to_string(),
                 message.message_id,
                 message.sender.label(),
-                message.time.to_rfc3339(),
+                format_rfc3339(message.time),
                 placement.date,
                 placement.relative,
                 placement.line_no as i64,
@@ -321,7 +321,7 @@ impl MessageStore {
                 now
             ],
         )?;
-        let seen_at = Utc::now().timestamp();
+        let seen_at = unix_seconds(Timestamp::now());
         for origin in message.media_origins() {
             tx.execute(
                 "INSERT INTO media_origins (origin, chat, seen_at) VALUES (?1, ?2, ?3)
@@ -480,7 +480,7 @@ impl MessageStore {
                 chat.to_string(),
                 message_id,
                 state.as_str(),
-                Utc::now().to_rfc3339()
+                now_rfc3339()
             ],
         )?;
         Ok(())
@@ -518,7 +518,7 @@ impl MessageStore {
                 last_message_id = excluded.last_message_id,
                 last_ts = excluded.last_ts,
                 updated_at = excluded.updated_at",
-            params![chat.to_string(), message_id, ts, Utc::now().to_rfc3339()],
+            params![chat.to_string(), message_id, ts, now_rfc3339()],
         )?;
         Ok(())
     }
@@ -600,13 +600,14 @@ fn read_file_id(path: &Path) -> Result<Option<String>> {
         .map(str::to_owned))
 }
 
-/// 生成文件 id：UTC 时间 + 随机后缀，字典序即时间序。
+/// 文件 id 用 UTC 时间加随机后缀，不作排序键；整秒的 `Z` 反而排在同秒小数点之后。
+/// 列表查 SQL 的 `ts`，分区和保留查本地日期或月份；这里的 id 绑定进加密行的 AAD。
 fn new_file_id() -> String {
     let mut suffix = [0u8; 4];
     let _ = getrandom::fill(&mut suffix);
     format!(
         "{}-{}",
-        Utc::now().format("%Y%m%dT%H%M%S%.fZ"),
+        file_id_timestamp(Timestamp::now()),
         hex::encode(suffix)
     )
 }
@@ -638,15 +639,14 @@ fn walk_files(dir: &Path) -> Result<Vec<PathBuf>> {
 
 /// 当前本地月份，供测试与状态展示。
 pub fn current_month() -> String {
-    let now = Local::now();
-    format!("{:04}-{:02}", now.year(), now.month())
+    ZonedDateTime::now().strftime("%Y-%m").to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::qq::event::Sender;
-    use chrono::TimeZone;
+    use jiff::civil::date;
 
     fn store() -> (MessageStore, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
@@ -673,10 +673,11 @@ mod tests {
                 card: String::new(),
                 role: "member".to_owned(),
             },
-            time: Local
-                .with_ymd_and_hms(2026, 10, 29, 21, 4, 3)
+            time: date(2026, 10, 29)
+                .at(21, 4, 3, 0)
+                .to_zoned_datetime(TimeZone::system())
                 .unwrap()
-                .with_timezone(&Utc),
+                .timestamp(),
             segments: vec![crate::qq::event::Segment::Text {
                 text: text.to_owned(),
             }],
@@ -684,6 +685,106 @@ mod tests {
             is_self: false,
             raw: Value::Null,
         }
+    }
+
+    // 原始明文归档行，分别含九位小数秒和越界年；ct 里的 time 才是读取的消息时间。
+    const OLD_MESSAGE_LINE: &str = concat!(
+        r#"{"ct":"eyJtZXNzYWdlX2lkIjoxLCJjaGF0Ijp7ImtpbmQiOiJncm91cCIsImlkIjo0Mn0sInNlbmRlciI6eyJxcSI6MTAwMDEsI"#,
+        r#"m5pY2tuYW1lIjoiIiwiY2FyZCI6IiIsInJvbGUiOiIifSwidGltZSI6IjIwMjYtMTEtMjhUMTM6MzY6MDYuMTIzNDU2Nzg5WiIsI"#,
+        r#"nNlZ21lbnRzIjpbeyJ0eXBlIjoidGV4dCIsInRleHQiOiJoZWxsbyBhcmNoaXZlIn1dLCJyZXBseV90byI6bnVsbCwiaXNfc2VsZ"#,
+        r#"iI6ZmFsc2UsInJhdyI6eyJncm91cF9pZCI6NDIsIm1lc3NhZ2UiOlt7ImRhdGEiOnsidGV4dCI6ImhlbGxvIGFyY2hpdmUifSwid"#,
+        r#"HlwZSI6InRleHQifV0sIm1lc3NhZ2VfaWQiOjEsIm1lc3NhZ2VfdHlwZSI6Imdyb3VwIiwicG9zdF90eXBlIjoibWVzc2FnZSIsI"#,
+        r#"nNlbGZfaWQiOjEwMDAwLCJ0aW1lIjoxNzk1ODcyOTY2LCJ1c2VyX2lkIjoxMDAwMX19","id":1,"kind":"message","nonce""#,
+        r#":"","peer_id":42,"scope":"groups","sender":"10001","ts":"2026-11-28T13:36:06.123456789+00:00","v":1}"#,
+    );
+
+    const UNUSABLE_TIME_LINE: &str = concat!(
+        r#"{"ct":"eyJtZXNzYWdlX2lkIjoyLCJjaGF0Ijp7ImtpbmQiOiJncm91cCIsImlkIjo0Mn0sInNlbmRlciI6eyJxcSI6MTAwMDEsI"#,
+        r#"m5pY2tuYW1lIjoiIiwiY2FyZCI6IiIsInJvbGUiOiIifSwidGltZSI6IisxMDAwMC0wMS0wMVQwMDowMDowMFoiLCJzZWdtZW50c"#,
+        r#"yI6W3sidHlwZSI6InRleHQiLCJ0ZXh0IjoiaGVsbG8gYXJjaGl2ZSJ9XSwicmVwbHlfdG8iOm51bGwsImlzX3NlbGYiOmZhbHNlL"#,
+        r#"CJyYXciOnsiZ3JvdXBfaWQiOjQyLCJtZXNzYWdlIjpbeyJkYXRhIjp7InRleHQiOiJoZWxsbyBhcmNoaXZlIn0sInR5cGUiOiJ0Z"#,
+        r#"Xh0In1dLCJtZXNzYWdlX2lkIjoyLCJtZXNzYWdlX3R5cGUiOiJncm91cCIsInBvc3RfdHlwZSI6Im1lc3NhZ2UiLCJzZWxmX2lkI"#,
+        r#"joxMDAwMCwidGltZSI6MjUzNDAyMzAwODAwLCJ1c2VyX2lkIjoxMDAwMX19","id":2,"kind":"message","nonce":"","pee"#,
+        r#"r_id":42,"scope":"groups","sender":"10001","ts":"+10000-01-01T00:00:00+00:00","v":1}"#,
+    );
+
+    fn plaintext_archive() -> (MessageStore, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        let key = Arc::new(MasterKey::from_bytes([5u8; 32]));
+        let store =
+            MessageStore::open(db, key, dir.path().to_path_buf(), 0, EncryptionMode::None).unwrap();
+        (store, dir)
+    }
+
+    #[test]
+    fn old_archive_timestamp_line_roundtrips() {
+        let (store, dir) = plaintext_archive();
+        let path = dir.path().join("messages/groups/42/2026-11/28.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file_id = store
+            .ensure_header(&path, "groups", 42, "2026-11-28")
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(format!("{OLD_MESSAGE_LINE}\n").as_bytes())
+            .unwrap();
+        assert_eq!(store.rebuild_index().unwrap(), 1);
+        let message = store.load(ChatId::Group(42), 1).unwrap().unwrap();
+        assert_eq!(message.plain_text(), "hello archive");
+        assert_eq!(
+            serde_json::to_value(&message).unwrap()["time"],
+            "2026-11-28T13:36:06.123456789Z"
+        );
+        assert_eq!(
+            store
+                .encode_line(&message, "groups", 42, &file_id, 1)
+                .unwrap()
+                .trim_end(),
+            OLD_MESSAGE_LINE
+        );
+    }
+
+    #[test]
+    fn unusable_time_in_archive_skips_only_its_line() {
+        let (store, dir) = plaintext_archive();
+        let chat = ChatId::Group(42);
+        for id in 1..=3 {
+            store.append(&message(chat, id, "readable")).unwrap();
+        }
+        let path = dir.path().join("messages/groups/42/2026-10/29.jsonl");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut lines: Vec<_> = text.lines().collect();
+        lines[2] = UNUSABLE_TIME_LINE;
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+        let subscriber = tracing_subscriber::fmt()
+            .with_test_writer()
+            .without_time()
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            // 旧索引还指向坏行时同样只跳过它；不能只测试重建后已不存在的索引行。
+            let ids = |messages: Vec<QqMessage>| {
+                messages
+                    .into_iter()
+                    .map(|m| m.message_id)
+                    .collect::<Vec<_>>()
+            };
+            let mut loaded = ids(store.recent(chat, 10).unwrap());
+            loaded.sort_unstable();
+            assert_eq!(loaded, [1, 3]);
+            {
+                let conn = store.db.lock();
+                conn.execute("DELETE FROM messages", []).unwrap();
+                conn.execute("DELETE FROM inbox_state", []).unwrap();
+            }
+            assert_eq!(store.rebuild_index().unwrap(), 2);
+            let mut loaded = ids(store.recent(chat, 10).unwrap());
+            loaded.sort_unstable();
+            assert_eq!(loaded, [1, 3]);
+        });
     }
 
     #[test]
@@ -712,9 +813,7 @@ mod tests {
         let chat = ChatId::Private(42);
         for id in 1..=3 {
             let mut message = message(chat, id, &format!("m{id}"));
-            message.time = Utc
-                .with_ymd_and_hms(2026, 10, 29, 20, id as u32, 0)
-                .unwrap();
+            message.time = format!("2026-10-29T20:{id:02}:00Z").parse().unwrap();
             store.append(&message).unwrap();
         }
         let recent = store.recent(chat, 2).unwrap();
@@ -725,8 +824,8 @@ mod tests {
         // 分区按本地日期；测试机时区不一定是 UTC，按实际本地日查询。
         let local_day = recent[0]
             .time
-            .with_timezone(&Local)
-            .format("%Y-%m-%d")
+            .to_zoned_datetime(TimeZone::system())
+            .strftime("%Y-%m-%d")
             .to_string();
         let day = store.messages_for_day(chat, &local_day).unwrap();
         assert_eq!(day.len(), 3);
@@ -1137,11 +1236,11 @@ mod tests {
         .with_retention_days(30);
         let chat = ChatId::Group(1);
         let mut old = message(chat, 1, "old");
-        old.time = Utc::now() - chrono::Duration::days(90);
+        old.time = Timestamp::now() - SignedDuration::from_hours(90 * 24);
         store.append(&old).unwrap();
 
         let mut current = message(chat, 2, "new");
-        current.time = Utc::now();
+        current.time = Timestamp::now();
         store.append(&current).unwrap();
 
         assert!(store.load(chat, 1).unwrap().is_none());
@@ -1162,7 +1261,7 @@ mod tests {
         )
         .unwrap();
         let mut old = message(ChatId::Group(1), 1, "old");
-        old.time = Utc.with_ymd_and_hms(2026, 1, 5, 0, 0, 0).unwrap();
+        old.time = "2026-01-05T00:00:00Z".parse().unwrap();
         store.append(&old).unwrap();
         assert_eq!(store.unread_counts().unwrap().len(), 1);
 
@@ -1222,11 +1321,11 @@ mod tests {
 
         // 用相对时间，避免测试在跨月后失败：旧消息至少早 40 天，必然落在别的月份。
         let mut old = message(ChatId::Group(1), 1, "old");
-        old.time = Utc::now() - chrono::Duration::days(40);
+        old.time = Timestamp::now() - SignedDuration::from_hours(40 * 24);
         store.append(&old).unwrap();
 
         let mut current = message(ChatId::Group(1), 2, "now");
-        current.time = Utc::now();
+        current.time = Timestamp::now();
         store.append(&current).unwrap();
 
         // `append` 在写入前已经按配额清掉了旧月份；这里再跑一次应无事可做，
@@ -1241,7 +1340,7 @@ mod tests {
     fn age_retention_removes_old_months() {
         let (store, _dir) = store();
         let mut old = message(ChatId::Group(1), 1, "old");
-        old.time = Utc.with_ymd_and_hms(2020, 1, 5, 0, 0, 0).unwrap();
+        old.time = "2020-01-05T00:00:00Z".parse().unwrap();
         store.append(&old).unwrap();
         let current = message(ChatId::Group(1), 2, "now");
         store.append(&current).unwrap();

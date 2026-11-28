@@ -16,11 +16,15 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone};
+use jiff::{
+    SignedDuration, Timestamp, ZonedDateTime,
+    civil::{Date, DateTime},
+    tz::{AmbiguousOffset, TimeZone},
+};
 
 use super::{Monitor, MonitorEvent, MonitorSink, deliver_once};
 use crate::config::CatchUp;
-use crate::storage::Database;
+use crate::storage::{Database, unix_seconds};
 
 /// `every` 的最小周期（秒）。
 const MIN_EVERY_SECS: u64 = 60;
@@ -130,11 +134,11 @@ impl TimerSpec {
     }
 
     /// 严格晚于 `after` 的下一次触发；`Every` 把 `after` 当作上次触发。
-    pub fn next_after(&self, after: DateTime<Local>) -> Option<DateTime<Local>> {
+    pub fn next_after(&self, after: &ZonedDateTime) -> Option<ZonedDateTime> {
         match self {
-            Self::Every(period) => {
-                after.checked_add_signed(chrono::Duration::from_std(*period).ok()?)
-            }
+            Self::Every(period) => after
+                .checked_add(SignedDuration::try_from(*period).ok()?)
+                .ok(),
             Self::At { hour, minute } => next_daily(after, *hour, *minute),
             Self::Cron(cron) => cron.next_after(after),
         }
@@ -157,27 +161,27 @@ fn parse_at(raw: &str) -> Result<TimerSpec, String> {
 ///
 /// 夏令时跳过的时刻（不存在）顺延到之后第一个有效分钟；回拨造成的重复时刻取较早的
 /// 一次。时区跳变不超过几个小时，三小时内一定能落到有效时刻。
-fn resolve_local(naive: NaiveDateTime) -> Option<DateTime<Local>> {
+fn resolve_local(naive: DateTime, zone: &TimeZone) -> Option<ZonedDateTime> {
     for offset in 0..180 {
-        let candidate = naive.checked_add_signed(chrono::Duration::minutes(offset))?;
-        match Local.from_local_datetime(&candidate) {
-            LocalResult::Single(time) => return Some(time),
-            LocalResult::Ambiguous(earliest, _) => return Some(earliest),
-            LocalResult::None => continue,
+        let candidate = naive.checked_add(SignedDuration::from_mins(offset)).ok()?;
+        let resolved = zone.to_ambiguous_zoned_datetime(candidate);
+        // 不能直接用 compatible：它会把 02:30 整体平移为 03:30，而不是首个有效分钟 03:00。
+        if !matches!(resolved.offset(), AmbiguousOffset::Gap { .. }) {
+            return resolved.earlier().ok();
         }
     }
     None
 }
 
 /// 每天 `HH:MM`：严格晚于 `after` 的下一次（看今天、明天、后天，足以越过任何时区跳变）。
-fn next_daily(after: DateTime<Local>, hour: u32, minute: u32) -> Option<DateTime<Local>> {
-    let mut day = after.date_naive();
+fn next_daily(after: &ZonedDateTime, hour: u32, minute: u32) -> Option<ZonedDateTime> {
+    let mut day = after.date();
     for _ in 0..3 {
-        let candidate = resolve_local(day.and_hms_opt(hour, minute, 0)?)?;
-        if candidate > after {
+        let candidate = resolve_local(day.at(hour as i8, minute as i8, 0, 0), after.time_zone())?;
+        if candidate > *after {
             return Some(candidate);
         }
-        day = day.succ_opt()?;
+        day = day.tomorrow().ok()?;
     }
     None
 }
@@ -239,14 +243,14 @@ impl CronSchedule {
     }
 
     /// 这一天是否可能触发。
-    fn day_matches(&self, date: NaiveDate) -> bool {
-        if !self.months.contains(&date.month()) {
+    fn day_matches(&self, date: Date) -> bool {
+        if !self.months.contains(&(date.month() as u32)) {
             return false;
         }
-        let by_day = self.days.contains(&date.day());
+        let by_day = self.days.contains(&(date.day() as u32));
         let by_weekday = self
             .weekdays
-            .contains(&date.weekday().num_days_from_sunday());
+            .contains(&(date.weekday().to_sunday_zero_offset() as u32));
         match (self.days_restricted, self.weekdays_restricted) {
             // 标准 cron：两个都写了具体值时，任一满足即可。
             (true, true) => by_day || by_weekday,
@@ -268,30 +272,28 @@ impl CronSchedule {
     }
 
     /// 严格晚于 `after` 的下一次匹配；按天推算，最多向前看 [`LOOKAHEAD_DAYS`] 天。
-    pub fn next_after(&self, after: DateTime<Local>) -> Option<DateTime<Local>> {
-        let start = after.naive_local();
+    pub fn next_after(&self, after: &ZonedDateTime) -> Option<ZonedDateTime> {
+        let start = after.datetime();
         let mut date = start.date();
         for _ in 0..LOOKAHEAD_DAYS {
             if self.day_matches(date) {
                 for hour in &self.hours {
                     for minute in &self.minutes {
-                        let Some(naive) = date.and_hms_opt(*hour, *minute, 0) else {
-                            continue;
-                        };
+                        let naive = date.at(*hour as i8, *minute as i8, 0, 0);
                         // 墙上时间早于起点的候选不可能晚于起点（时区跳变只会往后顺延），
                         // 跳过它们可以省掉时区换算。
                         if naive < start {
                             continue;
                         }
-                        if let Some(time) = resolve_local(naive)
-                            && time > after
+                        if let Some(time) = resolve_local(naive, after.time_zone())
+                            && time > *after
                         {
                             return Some(time);
                         }
                     }
                 }
             }
-            date = date.succ_opt()?;
+            date = date.tomorrow().ok()?;
         }
         None
     }
@@ -348,21 +350,21 @@ fn parse_field(field: &str, min: u32, max: u32) -> Result<Vec<u32>, String> {
 /// 计算 `last`（不含）到 `now`（含）之间错过的触发次数，最多 [`MAX_MISSED`]。
 pub(super) fn missed_occurrences(
     timer: &TimerSpec,
-    last: DateTime<Local>,
-    now: DateTime<Local>,
+    last: &ZonedDateTime,
+    now: &ZonedDateTime,
 ) -> u64 {
     if now <= last {
         return 0;
     }
     if let TimerSpec::Every(period) = timer {
-        let seconds = (now - last).num_seconds().max(0) as u64;
+        let seconds = now.duration_since(last).as_secs().max(0) as u64;
         return (seconds / period.as_secs().max(1)).min(MAX_MISSED);
     }
     let mut count = 0;
-    let mut cursor = last;
+    let mut cursor = last.clone();
     while count < MAX_MISSED
-        && let Some(next) = timer.next_after(cursor)
-        && next <= now
+        && let Some(next) = timer.next_after(&cursor)
+        && next <= *now
     {
         count += 1;
         cursor = next;
@@ -375,20 +377,25 @@ fn last_fire_key(name: &str) -> String {
 }
 
 /// 上次触发的计划时刻（重启后用来对齐 `every` 与计算补投）。
-fn read_last_fire(db: Option<&Arc<Database>>, name: &str) -> Option<DateTime<Local>> {
+fn read_last_fire(db: Option<&Arc<Database>>, name: &str) -> Option<ZonedDateTime> {
     let db = db?;
     let raw = db.meta_get(&last_fire_key(name)).ok()??;
     let text = String::from_utf8(raw).ok()?;
     let timestamp: i64 = text.trim().parse().ok()?;
-    DateTime::from_timestamp(timestamp, 0).map(|utc| utc.with_timezone(&Local))
+    Timestamp::from_second(timestamp)
+        .ok()
+        .map(|utc| utc.to_zoned_datetime(TimeZone::system()))
 }
 
 /// 记录一次触发的计划时刻；只在触发时调用，启动时不写。
-fn write_last_fire(db: Option<&Arc<Database>>, name: &str, at: DateTime<Local>) {
+fn write_last_fire(db: Option<&Arc<Database>>, name: &str, at: &ZonedDateTime) {
     let Some(db) = db else {
         return;
     };
-    let _ = db.meta_set(&last_fire_key(name), at.timestamp().to_string().as_bytes());
+    let _ = db.meta_set(
+        &last_fire_key(name),
+        unix_seconds(at.timestamp()).to_string().as_bytes(),
+    );
 }
 
 /// 启动定时循环。
@@ -399,18 +406,18 @@ pub(super) fn spawn_timer(monitor: Arc<Monitor>, sink: Arc<dyn MonitorSink>, con
         let mut last = read_last_fire(db, &monitor.name);
         // 重启补投：只补一次（`coalesce`），`skip` 直接放弃。
         if monitor.catch_up == CatchUp::Coalesce
-            && let Some(previous) = last
+            && let Some(previous) = last.as_ref()
         {
-            let now = Local::now();
-            let missed = missed_occurrences(timer, previous, now);
+            let now = ZonedDateTime::now();
+            let missed = missed_occurrences(timer, previous, &now);
             if missed > 0 {
                 let event = MonitorEvent {
                     text: format!("[timer catch-up] {missed} missed occurrence(s)"),
                     ..MonitorEvent::default()
                 };
                 deliver_once(&monitor, &*sink, Some(&event), missed, false).await;
+                write_last_fire(db, &monitor.name, &now);
                 last = Some(now);
-                write_last_fire(db, &monitor.name, now);
             }
         }
 
@@ -418,14 +425,15 @@ pub(super) fn spawn_timer(monitor: Arc<Monitor>, sink: Arc<dyn MonitorSink>, con
             if monitor.cancelled.load(Ordering::SeqCst) {
                 break;
             }
-            let now = Local::now();
+            let now = ZonedDateTime::now();
             let next = match timer {
                 // 以上次触发的计划时刻为锚点；没有记录、或已经错过（`skip`）时从现在起算。
                 TimerSpec::Every(_) => last
+                    .as_ref()
                     .and_then(|last| timer.next_after(last))
                     .filter(|next| *next > now)
-                    .or_else(|| timer.next_after(now)),
-                _ => timer.next_after(now),
+                    .or_else(|| timer.next_after(&now)),
+                _ => timer.next_after(&now),
             };
             let Some(next) = next else {
                 sink.deliver(monitor.system_delivery(
@@ -439,23 +447,24 @@ pub(super) fn spawn_timer(monitor: Arc<Monitor>, sink: Arc<dyn MonitorSink>, con
                 break;
             };
             // 这一次的抖动；推迟只影响何时投递，锚点仍是计划时刻 `next`。
-            let due = chrono::Duration::from_std(config.draw_delay())
-                .ok()
-                .and_then(|delay| next.checked_add_signed(delay))
-                .unwrap_or(next);
+            let due = next
+                .timestamp()
+                .checked_add(config.draw_delay())
+                .unwrap_or(next.timestamp());
             // 分段睡到 `due`：每段醒来先看是否已取消，再按当前时钟重算剩余时间。
             loop {
                 if monitor.cancelled.load(Ordering::SeqCst) {
                     return;
                 }
-                let remaining = (due - Local::now()).to_std().unwrap_or_default();
+                let remaining =
+                    Duration::try_from(due.duration_since(Timestamp::now())).unwrap_or_default();
                 if remaining.is_zero() {
                     break;
                 }
                 tokio::time::sleep(remaining.min(MAX_SLEEP)).await;
             }
+            write_last_fire(db, &monitor.name, &next);
             last = Some(next);
-            write_last_fire(db, &monitor.name, next);
             deliver_once(&monitor, &*sink, None, 1, false).await;
             if monitor.one_shot || monitor.cancelled.load(Ordering::SeqCst) {
                 break;
@@ -468,11 +477,60 @@ pub(super) fn spawn_timer(monitor: Arc<Monitor>, sink: Arc<dyn MonitorSink>, con
 mod tests {
     use super::*;
 
-    fn local(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Local> {
-        Local
-            .with_ymd_and_hms(year, month, day, hour, minute, 0)
-            .single()
+    fn local(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> ZonedDateTime {
+        let naive = jiff::civil::date(year, month, day).at(hour, minute, 0, 0);
+        TimeZone::system()
+            .to_ambiguous_zoned_datetime(naive)
+            .unambiguous()
             .expect("an unambiguous local time")
+    }
+
+    #[test]
+    fn daily_timer_advances_gap_to_first_valid_minute() {
+        let after: Timestamp = "2026-03-08T06:00:00Z".parse().unwrap();
+        let after = after.in_tz("America/New_York").unwrap();
+        let daily = TimerSpec::parse(None, None, Some("02:30")).unwrap();
+        let next = daily.next_after(&after).unwrap();
+        assert_eq!(next.timestamp(), "2026-03-08T07:00:00Z".parse().unwrap());
+    }
+
+    #[test]
+    fn cron_timer_runs_once_at_earlier_fold_instant() {
+        let after: Timestamp = "2026-11-01T04:00:00Z".parse().unwrap();
+        let after = after.in_tz("America/New_York").unwrap();
+        let cron = CronSchedule::parse("30 1 * * *").unwrap();
+        let first = cron.next_after(&after).unwrap();
+        assert_eq!(first.timestamp(), "2026-11-01T05:30:00Z".parse().unwrap());
+        let next = cron.next_after(&first).unwrap();
+        assert_eq!(next.timestamp(), "2026-11-02T06:30:00Z".parse().unwrap());
+    }
+
+    #[test]
+    fn every_uses_fixed_hours_across_dst() {
+        let after: Timestamp = "2026-03-07T17:00:00Z".parse().unwrap();
+        let after = after.in_tz("America/New_York").unwrap();
+        let every = TimerSpec::Every(Duration::from_secs(24 * 3600));
+        let next = every.next_after(&after).unwrap();
+        assert_eq!(next.timestamp(), "2026-03-08T17:00:00Z".parse().unwrap());
+        assert_eq!(next.hour(), 13);
+    }
+
+    #[test]
+    fn last_fire_keeps_unix_seconds_without_fraction() {
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        db.meta_set("monitor.last:test", b"1795872966").unwrap();
+        let at = read_last_fire(Some(&db), "test").unwrap();
+        assert_eq!(at.timestamp(), "2026-11-28T13:36:06Z".parse().unwrap());
+        let later: Timestamp = "2026-11-28T13:36:07.123456789Z".parse().unwrap();
+        write_last_fire(
+            Some(&db),
+            "test",
+            &later.to_zoned_datetime(TimeZone::system()),
+        );
+        assert_eq!(
+            db.meta_get("monitor.last:test").unwrap().unwrap(),
+            b"1795872967"
+        );
     }
 
     #[test]
@@ -504,12 +562,12 @@ mod tests {
         // 每月 1 日，或每周一。
         let schedule = CronSchedule::parse("0 9 1 * 1").unwrap();
         // 2026-11-02 是周一，不是 1 日。
-        let next = schedule.next_after(local(2026, 11, 1, 10, 0)).unwrap();
+        let next = schedule.next_after(&local(2026, 11, 1, 10, 0)).unwrap();
         assert_eq!(next, local(2026, 11, 2, 9, 0));
         // 日字段以 `*` 开头时只看周字段。
         let weekly = CronSchedule::parse("0 9 */2 * 1").unwrap();
         assert!(!weekly.days_restricted);
-        let next = weekly.next_after(local(2026, 11, 1, 10, 0)).unwrap();
+        let next = weekly.next_after(&local(2026, 11, 1, 10, 0)).unwrap();
         assert_eq!(next, local(2026, 11, 2, 9, 0));
     }
 
@@ -518,20 +576,20 @@ mod tests {
         let every_minute = CronSchedule::parse("* * * * *").unwrap();
         let from = local(2026, 11, 4, 8, 30);
         assert_eq!(
-            every_minute.next_after(from),
+            every_minute.next_after(&from),
             Some(local(2026, 11, 4, 8, 31))
         );
         // 四年一遇的 2 月 29 日。
         let leap = CronSchedule::parse("0 0 29 2 *").unwrap();
-        assert_eq!(leap.next_after(from), Some(local(2028, 2, 29, 0, 0)));
+        assert_eq!(leap.next_after(&from), Some(local(2028, 2, 29, 0, 0)));
     }
 
     #[test]
     fn at_fires_every_day_and_rejects_bad_times() {
         let at = TimerSpec::parse(None, None, Some("09:00")).unwrap();
-        let first = at.next_after(local(2026, 11, 4, 10, 0)).unwrap();
+        let first = at.next_after(&local(2026, 11, 4, 10, 0)).unwrap();
         assert_eq!(first, local(2026, 11, 5, 9, 0));
-        assert_eq!(at.next_after(first), Some(local(2026, 11, 6, 9, 0)));
+        assert_eq!(at.next_after(&first), Some(local(2026, 11, 6, 9, 0)));
         for bad in ["25:00", "09:60", "9", "aa:bb"] {
             assert!(TimerSpec::parse(None, None, Some(bad)).is_err(), "{bad}");
         }
@@ -572,16 +630,16 @@ mod tests {
     fn catch_up_counts_missed_occurrences() {
         let every_minute = TimerSpec::Every(Duration::from_secs(60));
         let last = local(2026, 11, 4, 0, 0);
-        let now = last + chrono::Duration::minutes(5);
-        assert_eq!(missed_occurrences(&every_minute, last, now), 5);
+        let now = last.checked_add(SignedDuration::from_mins(5)).unwrap();
+        assert_eq!(missed_occurrences(&every_minute, &last, &now), 5);
         let cron = TimerSpec::parse(Some("* * * * *"), None, None).unwrap();
-        assert_eq!(missed_occurrences(&cron, last, now), 5);
+        assert_eq!(missed_occurrences(&cron, &last, &now), 5);
         // 时间倒过来不计。
-        assert_eq!(missed_occurrences(&every_minute, now, last), 0);
+        assert_eq!(missed_occurrences(&every_minute, &now, &last), 0);
         // 每天固定时刻：跨两天补两次。
         let at = TimerSpec::parse(None, None, Some("09:00")).unwrap();
         assert_eq!(
-            missed_occurrences(&at, local(2026, 11, 2, 10, 0), local(2026, 11, 4, 10, 30)),
+            missed_occurrences(&at, &local(2026, 11, 2, 10, 0), &local(2026, 11, 4, 10, 30)),
             2
         );
         // 每周一次、停机八天：以前只扫 1440 分钟，会漏掉。
@@ -589,14 +647,20 @@ mod tests {
         assert_eq!(
             missed_occurrences(
                 &weekly,
-                local(2026, 11, 1, 10, 0),
-                local(2026, 11, 9, 10, 0)
+                &local(2026, 11, 1, 10, 0),
+                &local(2026, 11, 9, 10, 0)
             ),
             2
         );
         // 长时间停机有上限。
         assert_eq!(
-            missed_occurrences(&cron, last, last + chrono::Duration::days(30)),
+            missed_occurrences(
+                &cron,
+                &last,
+                &last
+                    .checked_add(SignedDuration::from_hours(30 * 24))
+                    .unwrap()
+            ),
             MAX_MISSED
         );
     }

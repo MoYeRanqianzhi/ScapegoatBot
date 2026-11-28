@@ -12,6 +12,7 @@
 //! - 服务端工具（web search / fetch）由协议适配层声明与归一化。
 
 use futures_util::StreamExt;
+use jiff::{Timestamp, fmt::rfc2822::DateTimeParser};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -256,14 +257,14 @@ impl ProviderError {
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
         {
-            error.retry_after_ms = parse_retry_after(raw);
+            error.retry_after_ms = parse_retry_after(raw, Timestamp::now());
         }
         error
     }
 }
 
 /// 解析 `Retry-After`；返回值单位毫秒。
-fn parse_retry_after(raw: &str) -> Option<u64> {
+fn parse_retry_after(raw: &str, now: Timestamp) -> Option<u64> {
     let raw = raw.trim();
     if let Ok(seconds) = raw.parse::<f64>() {
         if seconds.is_finite() && seconds >= 0.0 {
@@ -272,8 +273,8 @@ fn parse_retry_after(raw: &str) -> Option<u64> {
         return None;
     }
     // HTTP-date：只接受未来时间；过去时间按 0 处理。
-    let date = chrono::DateTime::parse_from_rfc2822(raw).ok()?;
-    let millis = date.timestamp_millis() - chrono::Utc::now().timestamp_millis();
+    let date = DateTimeParser::new().parse_timestamp(raw).ok()?;
+    let millis = crate::storage::unix_millis(date) - crate::storage::unix_millis(now);
     Some(millis.max(0) as u64)
 }
 
@@ -692,6 +693,19 @@ pub(super) fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_accepts_http_date_in_gmt() {
+        let now = "1994-11-06T08:49:36.750+00:00".parse().unwrap();
+        assert_eq!(
+            parse_retry_after("Sun, 06 Nov 1994 08:49:37 GMT", now),
+            Some(250)
+        );
+        assert_eq!(
+            parse_retry_after("Sun, 06 Nov 1994 08:49:37 +0000", now),
+            Some(250)
+        );
+    }
 
     #[test]
     fn json_objects_are_extracted_from_fences_and_prose() {

@@ -146,7 +146,7 @@ impl MessageStore {
                     continue;
                 }
             };
-            let local = message.time.with_timezone(&Local);
+            let local = message.time.to_zoned_datetime(TimeZone::system());
             self.db.lock().execute(
                 "INSERT INTO messages
                     (chat, message_id, sender, ts, day, file_path, line_no, reply_to, is_self)
@@ -155,8 +155,8 @@ impl MessageStore {
                     chat.to_string(),
                     message_id,
                     message.sender.label(),
-                    message.time.to_rfc3339(),
-                    local.format("%Y-%m-%d").to_string(),
+                    format_rfc3339(message.time),
+                    local.strftime("%Y-%m-%d").to_string(),
                     file.path,
                     line_no as i64,
                     message.reply_to,
@@ -171,7 +171,7 @@ impl MessageStore {
     /// 用重建结果覆盖 `message_files`（磁盘上已不存在的文件连同配额一起删掉），再让
     /// `inbox_state` 与 `messages` 一致：缺的补默认状态（自身消息已读），多的删掉。
     fn sync_file_rows(&self, files: &HashMap<String, FileRow>) -> Result<()> {
-        let now = Utc::now().to_rfc3339();
+        let now = now_rfc3339();
         let conn = self.db.lock();
         let indexed: Vec<String> = {
             let mut statement = conn.prepare("SELECT path FROM message_files")?;

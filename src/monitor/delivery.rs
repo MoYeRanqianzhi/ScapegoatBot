@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use chrono::Local;
+use jiff::ZonedDateTime;
 use tracing::debug;
 
 use super::{Monitor, MonitorDelivery, MonitorEvent, MonitorSink};
@@ -144,7 +144,8 @@ async fn ready_to_deliver(monitor: &Monitor, sink: &dyn MonitorSink) -> bool {
     let expired = || {
         monitor
             .expires_at
-            .is_some_and(|deadline| Local::now() > deadline)
+            .as_ref()
+            .is_some_and(|deadline| ZonedDateTime::now() > *deadline)
     };
     if expired() {
         expire(monitor, sink).await;

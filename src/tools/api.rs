@@ -517,7 +517,7 @@ fn self_message_from_params(chat: ChatId, params: &Value, message_id: Option<i64
             card: String::new(),
             role: String::new(),
         },
-        time: chrono::Utc::now(),
+        time: jiff::Timestamp::now(),
         segments,
         reply_to,
         is_self: true,
@@ -1112,7 +1112,7 @@ mod tests {
                     card: String::new(),
                     role: "member".to_owned(),
                 },
-                time: chrono::Utc::now(),
+                time: jiff::Timestamp::now(),
                 segments: vec![crate::qq::event::Segment::Text {
                     text: "hi".to_owned(),
                 }],

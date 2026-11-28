@@ -141,7 +141,7 @@ mod tests {
                 card: String::new(),
                 role: "member".to_owned(),
             },
-            time: chrono::Utc::now(),
+            time: jiff::Timestamp::now(),
             segments: vec![Segment::Text {
                 text: "hello".to_owned(),
             }],
