@@ -22,6 +22,7 @@ import os
 import runpy
 import signal
 import sys
+import time
 
 stdin = sys.stdin.buffer
 with open(sys.argv[2], "ab") as log:
@@ -31,7 +32,11 @@ with open(sys.argv[2], "ab") as log:
             for line in stdin:
                 log.write(line)
                 log.flush()
-                text = json.loads(line).get("params", {}).get("text")
+                request = json.loads(line)
+                # 先刷新记录，再等待应答许可，才能在握手中确定地取消等待。
+                while request["method"] == "describe" and os.path.exists(sys.argv[3]):
+                    time.sleep(0.01)
+                text = request.get("params", {}).get("text")
                 if text == "crash test process":
                     os.kill(os.getpid(), signal.SIGTERM)
                 yield line
@@ -64,6 +69,7 @@ struct Fixture {
     _dir: tempfile::TempDir,
     script: PathBuf,
     trace: PathBuf,
+    pause_describe: PathBuf,
     context: ToolContext,
 }
 
@@ -80,10 +86,12 @@ impl Fixture {
         let script = dir.path().join("example.py");
         std::fs::write(&script, EXAMPLE).unwrap();
         let trace = dir.path().join("requests.jsonl");
+        let pause_describe = dir.path().join("pause-describe");
         Self {
             _dir: dir,
             script,
             trace,
+            pause_describe,
             context: ToolContext::new(Arc::new(vfs), None),
         }
     }
@@ -97,6 +105,7 @@ impl Fixture {
                 TRACE_REQUESTS.to_owned(),
                 self.script.to_str().unwrap().to_owned(),
                 self.trace.to_str().unwrap().to_owned(),
+                self.pause_describe.to_str().unwrap().to_owned(),
             ],
             ..AdapterConfig::default()
         }
@@ -114,39 +123,56 @@ impl Fixture {
     fn requests(&self) -> Vec<Value> {
         std::fs::read_to_string(&self.trace)
             .unwrap()
-            .lines()
+            // 子进程可能还在追加记录，只解析已经写完的帧。
+            .split_inclusive('\n')
+            .take_while(|line| line.ends_with('\n'))
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     }
 
-    async fn kill_between_calls(&self, tool: &ApiTool) {
-        let params = json!({"text":"end test process"});
+    async fn rediscover_after_exit(&self, tool: &ApiTool, action: &str, params: Value) -> Value {
+        let echo = json!({"text":"end test process"});
         assert_eq!(
-            json_result(self.call(tool, true, "home.echo", params.clone()).await),
-            params
+            json_result(self.call(tool, true, "home.echo", echo.clone()).await),
+            echo
         );
-        // 死亡由操作系统报告，不猜测进程退出需要等多久；列表不会重启它。
+        let count = self.requests().len();
+        // 回应先于退出；等记录出现新一轮 describe，不猜测操作系统何时能看到退出。
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let list = json_result(
-                    self.call(tool, false, "api.list", json!({"namespace":"home"}))
-                        .await,
-                );
-                if list["adapters"][0]["state"] == "failed" {
-                    assert_eq!(list["items"], json!([]));
-                    assert!(
-                        list["adapters"][0]["error"]
-                            .as_str()
-                            .unwrap()
-                            .contains("exited:")
+                let result = json_result(self.call(tool, false, action, params.clone()).await);
+                let requests = self.requests();
+                if requests.len() > count || result["adapters"][0]["state"] == "failed" {
+                    assert_eq!(
+                        requests[count..],
+                        [json!({"id":1, "method":"describe", "protocol":1})],
+                        "discovery response: {result}"
                     );
-                    break;
+                    break result;
                 }
                 tokio::task::yield_now().await;
             }
         })
         .await
-        .expect("fixture process exits after replying");
+        .expect("discovery restarts the fixture process after it exits")
+    }
+
+    async fn crash_during_call(&self, tool: &ApiTool) {
+        // 已收到请求才崩溃时，不能知道动作是否生效，不能在同一次调用里重发。
+        let count = self.requests().len();
+        let crash = self
+            .call(
+                tool,
+                true,
+                "home.echo",
+                json!({"text":"crash test process"}),
+            )
+            .await;
+        assert!(
+            crash.is_error && crash.content.contains("adapter \"home\" call failed"),
+            "{crash:?}"
+        );
+        assert_eq!(self.requests().len(), count + 1);
     }
 }
 
@@ -303,41 +329,57 @@ async fn example_actions_are_discovered_checked_and_called() {
     );
     assert_eq!(requests[3]["id"], 4);
 
-    fixture.kill_between_calls(&tool).await;
+    fixture.crash_during_call(&tool).await;
+    let count = fixture.requests().len();
     assert_eq!(
         json_result(fixture.call(&tool, true, "home.echo", json!({})).await),
         json!({})
     );
-    let requests = fixture.requests();
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request["method"] == "describe")
-            .count(),
-        2
-    );
-    assert_eq!(requests.last().unwrap()["id"], 2);
+    assert_eq!(fixture.requests().len(), count + 2);
+}
 
-    // 已收到请求才崩溃时，不能知道动作是否生效，不能在同一次调用里重发。
-    let count = requests.len();
-    let crash = fixture
-        .call(
-            &tool,
-            true,
-            "home.echo",
-            json!({"text":"crash test process"}),
-        )
+#[tokio::test]
+async fn listing_restarts_an_exited_adapter() {
+    let Some(python) = python() else {
+        return;
+    };
+    let fixture = Fixture::new();
+    let tool = api(fixture.config(python)).await;
+    let list = fixture
+        .rediscover_after_exit(&tool, "api.list", json!({"namespace":"home"}))
         .await;
-    assert!(
-        crash.is_error && crash.content.contains("adapter \"home\" call failed"),
-        "{crash:?}"
-    );
-    assert_eq!(fixture.requests().len(), count + 1);
+    assert_eq!(list["adapters"], json!([{"name":"home", "state":"ready"}]));
+    let actions: Vec<_> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(actions, ["home.echo", "home.shout"]);
+
+    let count = fixture.requests().len();
     assert_eq!(
         json_result(fixture.call(&tool, true, "home.echo", json!({})).await),
         json!({})
     );
-    assert_eq!(fixture.requests().len(), count + 3);
+    assert_eq!(
+        fixture.requests()[count..],
+        [json!({"id":2, "method":"call", "action":"echo", "params":{}})]
+    );
+}
+
+#[tokio::test]
+async fn help_restarts_an_exited_adapter() {
+    let Some(python) = python() else {
+        return;
+    };
+    let fixture = Fixture::new();
+    let tool = api(fixture.config(python)).await;
+    let help = fixture
+        .rediscover_after_exit(&tool, "api.help", json!({"action":"home.echo"}))
+        .await;
+    assert_eq!(help["action"], "home.echo");
+    assert_eq!(help["params"], json!({"text":{"type":"string"}}));
 }
 
 #[tokio::test]
@@ -359,7 +401,7 @@ async fn restart_rechecks_changed_attributes_and_failure_is_terminal() {
         json!({})
     );
 
-    fixture.kill_between_calls(&tool).await;
+    fixture.crash_during_call(&tool).await;
     std::fs::write(&fixture.script, EXAMPLE).unwrap();
     let count = fixture.requests().len();
     let denied = fixture.call(&tool, false, "home.echo", json!({})).await;
@@ -386,34 +428,72 @@ async fn restart_rechecks_changed_attributes_and_failure_is_terminal() {
         json!({})
     );
 
-    fixture.kill_between_calls(&tool).await;
+    fixture.crash_during_call(&tool).await;
     let invalid = EXAMPLE.replace("return {\"protocol\": 1", "return {\"protocol\": 2");
     assert_ne!(invalid, EXAMPLE);
     std::fs::write(&fixture.script, invalid).unwrap();
     let count = fixture.requests().len();
-    let failure = fixture.call(&tool, true, "home.echo", json!({})).await;
-    assert!(
-        failure.is_error
-            && failure.content.contains("adapter \"home\" restart failed")
-            && failure
-                .content
-                .contains("unsupported protocol version 2; expected 1"),
-        "{failure:?}"
-    );
-    assert_eq!(fixture.requests().len(), count + 1);
-    std::fs::write(&fixture.script, EXAMPLE).unwrap();
-    let still_failed = fixture.call(&tool, true, "home.echo", json!({})).await;
-    assert!(still_failed.is_error);
-    assert_eq!(still_failed.content, failure.content);
-    assert_eq!(fixture.requests().len(), count + 1);
     let list = json_result(
         fixture
             .call(&tool, false, "api.list", json!({"namespace":"home"}))
             .await,
     );
+    let error = list["adapters"][0]["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("adapter \"home\" restart failed:")
+            && error.ends_with("unsupported protocol version 2; expected 1; restart sbot to retry"),
+        "{list}"
+    );
     assert_eq!(list["items"], json!([]));
     assert_eq!(
         list["adapters"],
-        json!([{"name":"home", "state":"failed", "error":failure.content}])
+        json!([{"name":"home", "state":"failed", "error":error}])
     );
+    assert_eq!(
+        fixture.requests()[count..],
+        [json!({"id":1, "method":"describe", "protocol":1})]
+    );
+
+    std::fs::write(&fixture.script, EXAMPLE).unwrap();
+    let still_failed = fixture.call(&tool, true, "home.echo", json!({})).await;
+    assert!(still_failed.is_error);
+    assert_eq!(still_failed.content, error);
+    assert_eq!(fixture.requests().len(), count + 1);
+}
+
+#[tokio::test]
+async fn a_cancelled_restart_is_retried() {
+    let Some(python) = python() else {
+        return;
+    };
+    let fixture = Fixture::new();
+    let tool = api(fixture.config(python)).await;
+    fixture.crash_during_call(&tool).await;
+    let count = fixture.requests().len();
+    std::fs::write(&fixture.pause_describe, b"").unwrap();
+    let mut restart = Box::pin(fixture.call(&tool, true, "home.echo", json!({})));
+    // 收到 describe 后才取消，确保已启动进程而非仅在等锁；标记仍在，子进程不会提前回应。
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            result = &mut restart => panic!("restart completed before cancellation: {result:?}"),
+            () = async {
+                while fixture.requests().len() == count {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+    })
+    .await
+    .expect("restarting process receives describe before cancellation");
+    drop(restart);
+    std::fs::remove_file(&fixture.pause_describe).unwrap();
+
+    let list = json_result(
+        fixture
+            .call(&tool, false, "api.list", json!({"namespace":"home"}))
+            .await,
+    );
+    assert_eq!(list["adapters"], json!([{"name":"home", "state":"ready"}]));
+    let describe = json!({"id":1, "method":"describe", "protocol":1});
+    assert_eq!(fixture.requests()[count..], [describe.clone(), describe]);
 }

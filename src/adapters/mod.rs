@@ -1,4 +1,5 @@
 //! 宿主机配置的动作适配器。一个进程串行发现和执行，主代理与子代理共用其状态。
+//! 进程退出或流失效后，在下一次发现或调用时重启；启动失败则保留错误直到 sbot 重启。
 
 mod protocol;
 
@@ -31,7 +32,8 @@ enum State {
         process: Box<Process>,
         actions: Arc<Description>,
     },
-    /// 保留旧描述供重启时比较，不再用它授权或展示为可用。
+    /// 等待下一次发现或调用时重启。保留旧描述和失效原因，直到一轮重启完成；
+    /// 不再用旧描述授权或展示为可用。
     Restart {
         previous: Arc<Description>,
         error: String,
@@ -39,7 +41,8 @@ enum State {
     Failed(String),
 }
 
-/// 同时取出的状态和描述；离开锁后仍可用来分页，不复制 schema 或等待模型读取完。
+/// 完成进程检查和必要的重启后，同时取出的状态与描述（或失败原因）；
+/// 离开锁后仍可用来分页，不复制 schema 或等待模型读取完。
 pub(crate) struct Snapshot<'a> {
     pub(crate) name: &'a str,
     pub(crate) blocked_in_hold: bool,
@@ -73,6 +76,7 @@ impl AdapterManager {
         Self { adapters }
     }
 
+    /// 逐一取已启用项的快照。列表对每个待重启项可能等待一次 `describe` 超时（10 秒）。
     pub(crate) async fn snapshots(&self) -> Vec<Snapshot<'_>> {
         let mut snapshots = Vec::new();
         for adapter in self.adapters.values() {
@@ -81,6 +85,7 @@ impl AdapterManager {
         snapshots
     }
 
+    /// 只查看一个命名空间；若需重启，先完成发现再取就绪描述或终止错误。
     pub(crate) async fn snapshot(&self, name: &str) -> Option<Snapshot<'_>> {
         Some(self.adapters.get(name)?.snapshot().await)
     }
@@ -100,12 +105,17 @@ impl AdapterManager {
 }
 
 impl Adapter {
+    /// 检查进程和推进重启使用同一把锁，其他发现或调用不会在同一轮重启里再启动进程。
     async fn snapshot(&self) -> Snapshot<'_> {
         let mut state = self.state.lock().await;
         self.note_exit(&mut state);
+        self.restart_if_needed(&mut state).await;
         let (actions, error) = match &*state {
             State::Ready { actions, .. } => (Some(Arc::clone(actions)), None),
-            State::Restart { error, .. } | State::Failed(error) => (None, Some(error.clone())),
+            State::Failed(error) => (None, Some(error.clone())),
+            State::Restart { error, .. } => {
+                unreachable!("restart always resolves to ready or failed (pending cause: {error})")
+            }
         };
         Snapshot {
             name: &self.config.name,
@@ -115,7 +125,7 @@ impl Adapter {
         }
     }
 
-    /// 已退出的进程不能算就绪。若调用发出前已知道它退出，可安全重启后再调用一次。
+    /// 如果发现进程已退出，丢弃其流并标记为待重启，此时还没发送任何新请求。
     fn note_exit(&self, state: &mut State) {
         if let State::Ready { process, actions } = state
             && let Err(error) = process.check_alive(&self.config.name)
@@ -127,19 +137,16 @@ impl Adapter {
         }
     }
 
+    /// 持锁等待启动与发现，只在结果返回后更新状态。一轮完整的重启若失败，则不再尝试。
+    /// 取消等待会终结半启动的子进程，但不是失败结果；保留原状态以便下次重试。
     async fn restart_if_needed(&self, state: &mut State) {
         let State::Restart { previous, .. } = state else {
             return;
         };
-        let previous = Arc::clone(previous);
-        // 重启只尝试一次。若等待重启的调用被取消，也不能让另一调用再尝试同一次重启。
         let name = &self.config.name;
-        *state = State::Failed(format!(
-            "adapter {name:?} restart was cancelled; restart sbot to retry"
-        ));
         match Process::launch(&self.config).await {
             Ok((process, actions)) => {
-                if *previous != actions {
+                if previous.as_ref() != &actions {
                     info!(adapter = %name, "adapter description changed after restart");
                 }
                 *state = State::Ready {
