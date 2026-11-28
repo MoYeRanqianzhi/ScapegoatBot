@@ -32,11 +32,10 @@ with open(sys.argv[2], "ab") as log:
             for line in stdin:
                 log.write(line)
                 log.flush()
-                request = json.loads(line)
-                # 先刷新记录，再等待应答许可，才能在握手中确定地取消等待。
-                while request["method"] == "describe" and os.path.exists(sys.argv[3]):
+                # 标记暂停应答但不暂停读入。记录一出现就知道请求已经进入进程，无需猜测耗时。
+                while os.path.exists(sys.argv[3]):
                     time.sleep(0.01)
-                text = request.get("params", {}).get("text")
+                text = json.loads(line).get("params", {}).get("text")
                 if text == "crash test process":
                     os.kill(os.getpid(), signal.SIGTERM)
                 yield line
@@ -69,7 +68,7 @@ struct Fixture {
     _dir: tempfile::TempDir,
     script: PathBuf,
     trace: PathBuf,
-    pause_describe: PathBuf,
+    pause_reply: PathBuf,
     context: ToolContext,
 }
 
@@ -86,12 +85,12 @@ impl Fixture {
         let script = dir.path().join("example.py");
         std::fs::write(&script, EXAMPLE).unwrap();
         let trace = dir.path().join("requests.jsonl");
-        let pause_describe = dir.path().join("pause-describe");
+        let pause_reply = dir.path().join("pause-reply");
         Self {
             _dir: dir,
             script,
             trace,
-            pause_describe,
+            pause_reply,
             context: ToolContext::new(Arc::new(vfs), None),
         }
     }
@@ -105,7 +104,7 @@ impl Fixture {
                 TRACE_REQUESTS.to_owned(),
                 self.script.to_str().unwrap().to_owned(),
                 self.trace.to_str().unwrap().to_owned(),
-                self.pause_describe.to_str().unwrap().to_owned(),
+                self.pause_reply.to_str().unwrap().to_owned(),
             ],
             ..AdapterConfig::default()
         }
@@ -130,12 +129,22 @@ impl Fixture {
             .collect()
     }
 
-    async fn rediscover_after_exit(&self, tool: &ApiTool, action: &str, params: Value) -> Value {
+    async fn wait_for_request(&self, count: usize) {
+        while self.requests().len() == count {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn end_after_reply(&self, tool: &ApiTool) {
         let echo = json!({"text":"end test process"});
         assert_eq!(
             json_result(self.call(tool, true, "home.echo", echo.clone()).await),
             echo
         );
+    }
+
+    async fn rediscover_after_exit(&self, tool: &ApiTool, action: &str, params: Value) -> Value {
+        self.end_after_reply(tool).await;
         let count = self.requests().len();
         // 回应先于退出；等记录出现新一轮 describe，不猜测操作系统何时能看到退出。
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -176,9 +185,11 @@ impl Fixture {
     }
 }
 
-async fn api(config: AdapterConfig) -> ApiTool {
-    ApiTool::new(None, None, 0, 0, None, Vec::new(), None)
-        .with_adapters(Arc::new(AdapterManager::connect(&[config]).await))
+async fn api(config: AdapterConfig) -> (ApiTool, Arc<AdapterManager>) {
+    let adapters = Arc::new(AdapterManager::connect(&[config]).await);
+    let tool =
+        ApiTool::new(None, None, 0, 0, None, Vec::new(), None).with_adapters(Arc::clone(&adapters));
+    (tool, adapters)
 }
 
 fn json_result(result: ToolResult) -> Value {
@@ -233,7 +244,7 @@ async fn example_actions_are_discovered_checked_and_called() {
     config
         .actions
         .insert("unlisted".to_owned(), AdapterActionOverride::default());
-    let tool = api(config).await;
+    let (tool, _) = api(config).await;
     let logs = logs(&output);
     assert!(
         logs.lines().any(|line| line.contains("WARN")
@@ -344,7 +355,20 @@ async fn listing_restarts_an_exited_adapter() {
         return;
     };
     let fixture = Fixture::new();
-    let tool = api(fixture.config(python)).await;
+    let (output, _subscriber) = capture_logs();
+    let ready_logs = || {
+        logs(&output)
+            .lines()
+            .filter(|line| {
+                line.contains("INFO")
+                    && line.contains("scapegoat_bot::adapters: adapter ready")
+                    && line.contains("adapter=home")
+                    && line.contains("actions=2")
+            })
+            .count()
+    };
+    let (tool, _) = api(fixture.config(python)).await;
+    let ready_at_start = ready_logs();
     let list = fixture
         .rediscover_after_exit(&tool, "api.list", json!({"namespace":"home"}))
         .await;
@@ -366,6 +390,7 @@ async fn listing_restarts_an_exited_adapter() {
         fixture.requests()[count..],
         [json!({"id":2, "method":"call", "action":"echo", "params":{}})]
     );
+    assert_eq!((ready_at_start, ready_logs()), (1, 2), "{}", logs(&output));
 }
 
 #[tokio::test]
@@ -374,7 +399,7 @@ async fn help_restarts_an_exited_adapter() {
         return;
     };
     let fixture = Fixture::new();
-    let tool = api(fixture.config(python)).await;
+    let (tool, _) = api(fixture.config(python)).await;
     let help = fixture
         .rediscover_after_exit(&tool, "api.help", json!({"action":"home.echo"}))
         .await;
@@ -395,7 +420,7 @@ async fn restart_rechecks_changed_attributes_and_failure_is_terminal() {
     assert_ne!(before, EXAMPLE);
     std::fs::write(&fixture.script, before).unwrap();
     let (output, _subscriber) = capture_logs();
-    let tool = api(fixture.config(python)).await;
+    let (tool, adapters) = api(fixture.config(python)).await;
     assert_eq!(
         json_result(fixture.call(&tool, false, "home.echo", json!({})).await),
         json!({})
@@ -449,6 +474,7 @@ async fn restart_rechecks_changed_attributes_and_failure_is_terminal() {
         list["adapters"],
         json!([{"name":"home", "state":"failed", "error":error}])
     );
+    assert_eq!(adapters.status(), list["adapters"]);
     assert_eq!(
         fixture.requests()[count..],
         [json!({"id":1, "method":"describe", "protocol":1})]
@@ -467,26 +493,22 @@ async fn a_cancelled_restart_is_retried() {
         return;
     };
     let fixture = Fixture::new();
-    let tool = api(fixture.config(python)).await;
+    let (tool, _) = api(fixture.config(python)).await;
     fixture.crash_during_call(&tool).await;
     let count = fixture.requests().len();
-    std::fs::write(&fixture.pause_describe, b"").unwrap();
+    std::fs::write(&fixture.pause_reply, b"").unwrap();
     let mut restart = Box::pin(fixture.call(&tool, true, "home.echo", json!({})));
     // 收到 describe 后才取消，确保已启动进程而非仅在等锁；标记仍在，子进程不会提前回应。
     tokio::time::timeout(Duration::from_secs(5), async {
         tokio::select! {
             result = &mut restart => panic!("restart completed before cancellation: {result:?}"),
-            () = async {
-                while fixture.requests().len() == count {
-                    tokio::task::yield_now().await;
-                }
-            } => {}
+            () = fixture.wait_for_request(count) => {}
         }
     })
     .await
     .expect("restarting process receives describe before cancellation");
     drop(restart);
-    std::fs::remove_file(&fixture.pause_describe).unwrap();
+    std::fs::remove_file(&fixture.pause_reply).unwrap();
 
     let list = json_result(
         fixture
@@ -496,4 +518,88 @@ async fn a_cancelled_restart_is_retried() {
     assert_eq!(list["adapters"], json!([{"name":"home", "state":"ready"}]));
     let describe = json!({"id":1, "method":"describe", "protocol":1});
     assert_eq!(fixture.requests()[count..], [describe.clone(), describe]);
+}
+
+#[tokio::test]
+async fn status_counts_enabled_adapters_in_name_order() {
+    let Some(python) = python() else {
+        return;
+    };
+    let fixture = Fixture::new();
+    let home = fixture.config(python);
+    let garage = AdapterConfig {
+        name: "garage".to_owned(),
+        ..home.clone()
+    };
+    let disabled = AdapterConfig {
+        name: "unused".to_owned(),
+        enabled: false,
+        ..home.clone()
+    };
+    let adapters = AdapterManager::connect(&[home, disabled, garage]).await;
+    assert_eq!(
+        adapters.status(),
+        json!([
+            {"name":"garage", "state":"ready", "actions":2},
+            {"name":"home", "state":"ready", "actions":2}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn status_detects_an_exit_without_restarting() {
+    let Some(python) = python() else {
+        return;
+    };
+    let fixture = Fixture::new();
+    let (tool, adapters) = api(fixture.config(python)).await;
+    fixture.end_after_reply(&tool).await;
+    let before = fixture.requests();
+    // 应答可以先到；等系统报告退出期间只读状态，不能调用发现入口。
+    let status = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let status = adapters.status();
+            if status[0]["state"] != "ready" {
+                break status;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("status detects the fixture's exit");
+    let error = status[0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.starts_with("adapter \"home\" exited: ")
+            && status == json!([{"name":"home", "state":"restart_pending", "error":error}])
+            && fixture.requests() == before,
+        "status after exit: {status}"
+    );
+}
+
+#[tokio::test]
+async fn status_is_busy_while_a_call_holds_the_lock() {
+    let Some(python) = python() else {
+        return;
+    };
+    let fixture = Fixture::new();
+    let (tool, adapters) = api(fixture.config(python)).await;
+    let count = fixture.requests().len();
+    std::fs::write(&fixture.pause_reply, b"").unwrap();
+    let params = json!({"text":"waiting for reply"});
+    let mut call = Box::pin(fixture.call(&tool, true, "home.echo", params.clone()));
+    // 已收到调用帧但标记还没放行应答，此时适配器锁必然归该调用持有。
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            result = &mut call => panic!("call completed before status could be read: {result:?}"),
+            () = fixture.wait_for_request(count) => {}
+        }
+    })
+    .await
+    .expect("fixture receives the call before status is read");
+    let status = adapters.status();
+    std::fs::remove_file(&fixture.pause_reply).unwrap();
+    assert_eq!(
+        (status, json_result(call.await)),
+        (json!([{"name":"home", "state":"busy"}]), params)
+    );
 }

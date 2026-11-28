@@ -26,6 +26,7 @@ use serde_json::json;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+use crate::adapters::AdapterManager;
 use crate::agent::queue::ChatQueue;
 use crate::agent::runner::{Runner, RuntimeOps};
 use crate::config::{AuthFile, LoadedConfig, ModelsFile, SbotConfig};
@@ -68,6 +69,8 @@ struct AgentRuntime {
     filtered: AtomicU64,
     /// `[gate]` 的待确认队列；IPC 与主人私聊 nonce 都能批准/拒绝。
     approvals: Arc<crate::security::action_gate::ApprovalQueue>,
+    /// 适配器状态与动作执行共用一个进程表。
+    adapters: Arc<AdapterManager>,
     owner_qq: u64,
     master_qq: u64,
     audit: EventAudit,
@@ -504,6 +507,7 @@ impl Runtime {
                 "state": state,
                 "available": agent.is_some(),
                 "self_id": agent.as_ref().map(|agent| agent.self_id),
+                "adapters": agent.as_ref().map(|agent| agent.adapters.status()),
                 "filtered_messages": agent.as_ref().map(|agent| agent.filtered.load(Ordering::Relaxed)),
             },
             "vfs": self.vfs.usage().ok().map(|usage| json!({

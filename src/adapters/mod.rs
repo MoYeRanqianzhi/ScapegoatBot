@@ -6,7 +6,7 @@ mod protocol;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
@@ -56,10 +56,13 @@ impl AdapterManager {
         let mut adapters = BTreeMap::new();
         for config in configs.iter().filter(|config| config.enabled) {
             let state = match Process::launch(config).await {
-                Ok((process, actions)) => State::Ready {
-                    process: Box::new(process),
-                    actions: Arc::new(actions),
-                },
+                Ok((process, actions)) => {
+                    info!(adapter = %config.name, actions = actions.len(), "adapter ready");
+                    State::Ready {
+                        process: Box::new(process),
+                        actions: Arc::new(actions),
+                    }
+                }
                 Err(error) => {
                     warn!(adapter = %config.name, %error, "adapter failed to start");
                     State::Failed(error)
@@ -74,6 +77,33 @@ impl AdapterManager {
             );
         }
         Self { adapters }
+    }
+
+    /// 按名称报告已启用的进程。状态检查不等待适配器的锁，也不发起发现或重启。
+    pub fn status(&self) -> Value {
+        Value::Array(
+            self.adapters
+                .iter()
+                .map(|(name, adapter)| {
+                    let Ok(mut state) = adapter.state.try_lock() else {
+                        return json!({"name": name, "state": "busy"});
+                    };
+                    // 两次请求之间也可能退出；这里只确认退出，下一次使用才重启。
+                    adapter.note_exit(&mut state);
+                    match &*state {
+                        State::Ready { actions, .. } => {
+                            json!({"name": name, "state": "ready", "actions": actions.len()})
+                        }
+                        State::Restart { error, .. } => {
+                            json!({"name": name, "state": "restart_pending", "error": error})
+                        }
+                        State::Failed(error) => {
+                            json!({"name": name, "state": "failed", "error": error})
+                        }
+                    }
+                })
+                .collect(),
+        )
     }
 
     /// 逐一取已启用项的快照。列表对每个待重启项可能等待一次 `describe` 超时（10 秒）。
@@ -149,6 +179,7 @@ impl Adapter {
                 if previous.as_ref() != &actions {
                     info!(adapter = %name, "adapter description changed after restart");
                 }
+                info!(adapter = %name, actions = actions.len(), "adapter ready");
                 *state = State::Ready {
                     process: Box::new(process),
                     actions: Arc::new(actions),

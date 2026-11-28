@@ -213,6 +213,7 @@ pub(super) async fn build_agent(input: AgentInputs<'_>) -> Result<Option<Arc<Age
         filter: Arc::new(RwLock::new(MessageFilter::from_config(&config.filter))),
         filtered: AtomicU64::new(0),
         approvals: tool_set.approvals,
+        adapters: tool_set.adapters,
         owner_qq: input.owner_qq,
         master_qq: input.master_qq,
         audit: EventAudit {

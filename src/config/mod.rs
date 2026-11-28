@@ -552,14 +552,15 @@ mod tests {
                 .0
         };
         for name in [
-            "napcat", "native", "agent", "api", "local", "mcp", "", "Home", "0a", "a-b", "a.b",
-            "有",
+            "napcat", "qq", "native", "agent", "api", "local", "mcp", "", "Home", "0a", "a-b",
+            "a.b", "有",
         ] {
             let invalid = text.replace("home", name);
             assert!(
-                errors(&invalid)
-                    .iter()
-                    .any(|e| e.field == "adapters[0].name"),
+                errors(&invalid).iter().any(|e| {
+                    e.field == "adapters[0].name"
+                        && (name != "qq" || e.message == r#""qq" is a reserved namespace"#)
+                }),
                 "{name:?}"
             );
         }

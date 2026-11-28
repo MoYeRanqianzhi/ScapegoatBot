@@ -57,6 +57,8 @@ pub(super) struct ToolSet {
     pub(super) hub_handle: Arc<HubHandle>,
     /// `[gate] mode = "approve"` 的待批队列；`sbot approve` 经运行时访问它。
     pub(super) approvals: Arc<ApprovalQueue>,
+    /// 工具表和运行时状态共用这批进程，诊断不从配置另起一份。
+    pub(super) adapters: Arc<AdapterManager>,
 }
 
 /// 注册全部内置工具，返回工具表与 provider 侧声明的服务端工具。
@@ -110,12 +112,13 @@ pub(super) async fn assemble_tools(assembly: ToolAssembly<'_>) -> ToolSet {
     let approvals = ApprovalQueue::with_db(Arc::clone(db));
     let action_gate = build_action_gate(&assembly, &approvals);
     let adapters = Arc::new(AdapterManager::connect(&config.adapters).await);
-    let tools = register_api(tools, &assembly, action_gate, downloader, adapters);
+    let tools = register_api(tools, &assembly, action_gate, downloader, &adapters);
     ToolSet {
         tools,
         server_tools,
         hub_handle,
         approvals,
+        adapters,
     }
 }
 
@@ -161,7 +164,7 @@ fn register_api(
     assembly: &ToolAssembly<'_>,
     action_gate: Arc<ActionGate>,
     downloader: Option<Arc<Downloader>>,
-    adapters: Arc<AdapterManager>,
+    adapters: &Arc<AdapterManager>,
 ) -> Arc<ToolRegistry> {
     let config = assembly.config;
     let gateway: Option<Arc<dyn NapcatGateway>> = assembly
@@ -179,7 +182,7 @@ fn register_api(
             send_scopes,
             Some(Arc::clone(&assembly.messages)),
         )
-        .with_adapters(Arc::clone(&adapters));
+        .with_adapters(Arc::clone(adapters));
         match &downloader {
             Some(downloader) => tool.with_downloader(Arc::clone(downloader)),
             None => tool,

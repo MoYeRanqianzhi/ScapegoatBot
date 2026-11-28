@@ -45,7 +45,8 @@ pub struct AdapterActionOverride {
     pub destructive: Option<bool>,
 }
 
-const RESERVED: &[&str] = &["napcat", "native", "agent", "api", "local", "mcp"];
+// `qq` 留给内置的 NapCat 渠道，避免以后与会话的渠道名冲突。
+const RESERVED: &[&str] = &["napcat", "qq", "native", "agent", "api", "local", "mcp"];
 
 pub(in crate::config) fn validate_adapters(
     adapters: &[AdapterConfig],
