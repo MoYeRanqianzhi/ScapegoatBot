@@ -29,7 +29,10 @@ fn config_example_loads_without_napcat() {
     let text = std::fs::read_to_string(EXAMPLE).unwrap();
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("sbot.toml");
-    std::fs::write(&path, text.replace("[napcat]", "[napcat]\nenabled = false")).unwrap();
+    // 用 toml_edit 改值而不是拼文本：示例里已经写着 `enabled = true`，再插一行就成了重复键。
+    let mut document: toml_edit::DocumentMut = text.parse().unwrap();
+    document["napcat"]["enabled"] = toml_edit::value(false);
+    std::fs::write(&path, document.to_string()).unwrap();
 
     let loaded = SbotConfig::load(&path).expect("the example must load without NapCat");
     assert!(!loaded.config.napcat.enabled);

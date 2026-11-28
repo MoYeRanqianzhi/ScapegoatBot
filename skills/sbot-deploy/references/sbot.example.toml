@@ -47,6 +47,9 @@ retry_mode = "stepped"
 compaction_model = ""
 
 [napcat]
+# false = 不接 QQ：不连 NapCat，只经 sbot chat、monitor 与适配器工作；这时 [agent] 的 mode、
+# owner_qq、master 不起作用，启用的 qq 源 monitor 是配置错误。
+enabled = true
 # OneBot 11 WebSocket 地址；access token 放 auth.json。
 url = "ws://127.0.0.1:3001"
 
@@ -159,6 +162,7 @@ default_max_steps = 32
 
 # 长期常驻的 monitor；运行时也能用 Monitor 工具增删（重启即消失）。
 # deliver.as：event（默认）/ prompt（投递 deliver.prompt）/ chat（qq 源，交给会话队列）。
+# 这个例子是关着的；不接 QQ（[napcat].enabled = false）时可以原样留着，打开它才需要 NapCat。
 [[monitor]]
 name = "at-me"
 enabled = false
