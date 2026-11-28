@@ -281,8 +281,7 @@ impl Tool for ApiTool {
          params are rejected. Action names are namespaces that keep related actions together; \
          what an action may do is in its attributes, which api.list and api.help show: `reach` \
          (internal, external_read, external_write), requires_owner_intent and destructive.\n\n\
-         napcat.* — QQ operations: the only actions anyone else can see. Message segments use \
-         the array form, for example \
+         napcat.* — QQ operations. Message segments use the array form, for example \
          [{\"type\":\"reply\",\"data\":{\"id\":98765}},{\"type\":\"text\",\"data\":{\"text\":\"hello\"}}]. \
          Do not write CQ codes. Media segments take `file`: a VFS path, a public http(s) URL, or \
          base64:// data. During a hold every napcat.* call returns `Disabled during hold`.\n\n\
@@ -294,6 +293,10 @@ impl Tool for ApiTool {
          them.\n\n\
          api.* — read-only registry queries: api.list (namespace prefix such as `native.media`, \
          category, query, offset, limit) and api.help (action).\n\n\
+         Any other namespace is an adapter: a program the owner installed on this host (category \
+         `adapter`). It can act on whatever that program controls, so read an action's attributes \
+         before you call it; api.list also reports whether each adapter is running. A failed or \
+         timed-out call does not prove the action did not happen.\n\n\
          Sends return a message_id. Do not retry a send without checking whether it went out."
     }
 
