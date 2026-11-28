@@ -24,7 +24,7 @@ description: Day-to-day use of a running ScapegoatBot (`sbot`) - the full comman
 | `sbot restart` | 停止后自己拉起一个脱离终端的新进程；由服务管理器托管时不要用，见 `sbot docs sbot-deploy` |
 | `sbot status` | 运行状态，一份 JSON |
 | `sbot ai start` / `stop` | 只控制模型调用；消息接收与存储不中断 |
-| `sbot chat "<text>" [--scope group:<gid>\|private:<qq>]` | 经控制通道给 agent 一句主人的指令，在后台开始一个回合；`--scope` 告诉它这句话针对哪个会话 |
+| `sbot chat "<text>" [--wait] [--scope group:<gid>\|private:<qq>]` | 经控制通道给 agent 一句主人的指令。不加 `--wait` 时在后台开始一个回合、立刻返回；加了就等回合结束并打印它的回答。`--scope` 告诉它这句话针对哪个会话 |
 | `sbot pause` / `resume` | 写 / 删 `ESTOP`，暂停或恢复新回合 |
 | `sbot security status` | hold 状态与最近的安全事件 |
 | `sbot security resume` | 让 agent 用当前上下文重新过闸，尝试解除 hold |
@@ -63,14 +63,22 @@ description: Day-to-day use of a running ScapegoatBot (`sbot`) - the full comman
 ## 给它下指令
 
 ```bash
+sbot chat --wait "/MEMORY.md 里有哪些条目已经过期了？"
 sbot chat "把 /MEMORY.md 里过期的条目清理一下"
-sbot chat --scope group:123456 "这个群里今天在聊什么？总结给我"
+sbot chat --scope group:123456 --wait "这个群里今天在聊什么？总结给我"
 ```
 
-`sbot chat` 的内容以主人的身份进入上下文，立刻开始一个回合。命令本身马上返回
-`{"accepted": true, "control_id": …}`：这表示指令被接受了，回合在后台跑，**模型的文本输出
-不会打印在终端上**。结果要看它做了什么（发出的 QQ 消息、改动的文件）和日志——
-`control turn finished stop=EndTurn` 是正常结束，`control turn failed` 后面跟着原因。
+`sbot chat` 的内容以主人的身份进入上下文，立刻开始一个回合。两种用法：
+
+- **加 `--wait`**：命令等回合跑完，把模型最后的回答原样打印在终端上（stdout 上只有回答本身，
+  方便脚本接住）。回答被截断或回合提前结束时，stderr 上另有一行 `turn ended early: <原因>`
+  （例如 `max_tokens`）。回合失败时命令报错（`turn_failed`），带着原因。等待期间按 `Ctrl-C`
+  只是不再等，回合照常跑完。
+- **不加**：命令马上返回 `{"accepted": true, "control_id": …}`，回合在后台跑，模型的回答不打印。
+  结果要看它做了什么（发出的 QQ 消息、改动的文件）和日志——
+  `control turn finished stop=EndTurn` 是正常结束，`control turn failed` 后面跟着原因。
+  适合不需要回答的指令。
+
 跑不了的时候命令直接报错而不是排队：`not_ready`（agent 还没建起来）、`ai_stopped`
 （先 `sbot ai start`）。
 
@@ -127,7 +135,7 @@ approve 模式下每个动作都要人在 60 秒内响应，它适合试运行�
 |------|------|------|
 | `sbot ai stop` | 不发起新的模型请求，`sbot chat` 也不行；消息照收照存 | `sbot ai start` |
 | `sbot pause`（ESTOP） | 不开始新的 QQ / monitor 回合与子代理；消息照收照存；宿主机上的 `sbot chat` 仍然可用 | `sbot resume` |
-| hold | 拒绝所有 QQ 动作（`napcat.*`）；回合照常运行 | agent 隔离可疑内容后自己调用 `agent.resume`；宿主机上的 `sbot security resume` 走同一条路径 |
+| hold | 拒绝所有 QQ 动作（`napcat.*`），以及设了 `blocked_in_hold` 的适配器动作；回合照常运行 | agent 隔离可疑内容后自己调用 `agent.resume`；宿主机上的 `sbot security resume` 走同一条路径 |
 
 - `ai stop` 与 ESTOP 都只挡“新回合”，不会打断已经在跑的回合。`ai stop` 只记在内存里，
   守护进程重启就恢复；ESTOP 是 `~/.sbot/ESTOP` 文件，重启仍然有效。
@@ -165,6 +173,9 @@ agent 自己能经 `/config` 改的只有 `[filter]`、`[queue]`、`[compaction]
 
 要让 agent 改配置，用 `sbot chat` 告诉它改什么；它写入时过的是和启动时同一套校验，写坏的
 配置不会落盘。
+
+给 agent 加新动作（`[[adapters]]`）只能你在宿主机上做，agent 加不了也改不了：
+`sbot docs sbot-adapters`。
 
 ## 调它的性格、记忆与技能
 

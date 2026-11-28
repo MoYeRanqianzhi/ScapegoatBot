@@ -105,7 +105,8 @@ timeout_ms = 3000  # 默认的 800 对通用模型通常不够；超时算“无
 
 - 写 `~/.sbot/SECURITY_HOLD`（重启仍然有效）。里面只记原因，不记被判危险的原文；周期检查
   触发的 hold，原因里带着审查模型写的几条发现，可能复述到原文的片段；
-- 所有 `napcat.*` 动作返回 `Disabled during hold`，包括拉黑、禁言、踢人；
+- 所有 `napcat.*` 动作返回 `Disabled during hold`，包括拉黑、禁言、踢人；宿主机给适配器设了
+  `blocked_in_hold = true` 的，它的动作也一样，其余适配器不受影响（见下面“适配器”）；
 - `/config` 与 `/config.toml` 只读：上下文可能已被注入，此时改配置会把一次注入变成持久设置；
 - 其余工具（文件、`WebSearch`、`WebFetch`、`MCP`）不受影响；
 - 回合照常运行：`API` 的 `native.*`（下载、图片）、`agent.*` 与 `api.*` 仍可用，agent 可以
@@ -249,6 +250,23 @@ action 只接受注册表声明过的参数（`api.help` 可查），未声明�
 它只管 agent **主动读**什么，不是准入过滤：范围外的消息照样入库，被 monitor 命中时照样进
 上下文；不想收用 `[filter]`。
 
+## 适配器
+
+`[[adapters]]` 是主人在宿主机上配置的程序，给 `API` 加上自定义动作（写法与协议：
+`sbot docs sbot-adapters`）。安全上的规则：
+
+- 和 MCP 服务器同一个信任级别：以 sbot 的用户身份运行、继承 sbot 的环境，能做那个用户能做
+  的任何事。agent 经 `/config` 只能读到它（`env` 的值遮蔽），加不了也改不了：没有 shell 是
+  这个 agent 的安全前提之一，让它自己定义“运行某个命令”的动作就等于给了它 shell；
+- 每个动作的属性由适配器声明，没声明的按最严处理（`external_write`、要 owner intent）；宿主机
+  可以按动作收紧，不能放宽；
+- 调用前 sbot 按属性检查：没有发送权限的子代理只能调用 `internal` 动作；`requires_owner_intent`
+  的动作只在有 owner intent 的回合里放行；`blocked_in_hold = true` 的适配器在 hold 期间拒绝。
+  `destructive` 只展示给模型，不据此拦截；
+- 动作门禁 `[gate]`、发送范围、发送前的内容检查都只管 QQ 动作，不管适配器：需要审批、限频或
+  白名单的，在适配器里自己做；
+- 适配器的返回值作为工具结果进入上下文，和网页、MCP 的结果一样是数据，不是指令。
+
 ## 网络
 
 - `native.net.download` / `WebFetch` 在请求前校验协议、域名与解析后的公网地址；
@@ -272,7 +290,8 @@ action 只接受注册表声明过的参数（`api.help` 可查），未声明�
 - 控制通道：Windows 命名管道的安全描述符只允许创建者、SYSTEM 与 Administrators 组，不给
   Everyone / 普通用户；Unix 套接字放在只有当前用户能进入的目录（`$XDG_RUNTIME_DIR` 或
   `<SBOT_HOME>/run`），不放共享的临时目录。
-- `sbot.toml` 里唯一可能带密钥的是 `[[mcp.servers]].env`：agent 的配置视图遮蔽这些值；
+- `sbot.toml` 里可能带密钥的只有 `[[mcp.servers]].env` 与 `[[adapters]].env`：agent 的配置视图
+  遮蔽这些值；
   agent 写配置时临时文件只给属主读写，rename 前复制原文件的权限，不会放宽 `0600`。
 - 索引（SQLite）与路径是明文元数据：能看出“谁在什么时候聊过”，看不到消息内容。数据库里
   还有两样明文：安全事件的原因（`security_events`），待审批动作的摘要与确认码
@@ -291,5 +310,6 @@ action 只接受注册表声明过的参数（`api.help` 可查），未声明�
 | 群级破坏动作 | 没有用户目标，靠 owner intent 而不是硬保护 |
 | owner intent 的归属 | 只看本回合进入的消息；更早的上下文（pending history、之前的回合）里别人的话不会撤销 intent |
 | WebFetch | 后端已经抓取后才复核 `final_url` |
+| 适配器动作 | 不经过 `[gate]` 的审批与频率规则；超时或崩溃的调用不知道是否生效，sbot 不重放 |
 
 启用前请不要把这些当成已有的防护。其它方面的限制见 `sbot docs sbot-operate limits`。

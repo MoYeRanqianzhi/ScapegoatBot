@@ -40,6 +40,7 @@ sbot doctor          # 只读，不需要守护进程；有 ERROR 时退出码�
 | `ai_enabled` | 是否允许模型调用 | `false`：有人执行过 `sbot ai stop`（只在内存里，重启就恢复） |
 | `estop` | 是否暂停新回合 | `true`：有人执行过 `sbot pause`，或 `ESTOP` 文件存在 |
 | `hold` | 安全闸是否熔断 | `true`：所有 QQ 动作被拒绝，见“hold” |
+| `agent.adapters` | 每个启用的适配器的状态：`ready` / `busy` / `restart_pending` / `failed`（后两个带 `error`）；agent 没建起来时是 `null` | `failed`：修好后要重启 sbot，见 `sbot docs sbot-adapters`。读状态不会等待或重启适配器 |
 | `agent.filtered_messages` | 启动以来被 `[filter]` 丢弃的消息数 | 一直在涨而它不回复：过滤规则太宽 |
 | `unconfirmed_sends` | 不知道结果的发送数：发出去了，但崩溃或超时发生在记下结果之前 | 不为 0：这些消息可能已经送达也可能没有，sbot 不会自动重发，由 agent 查历史后决定 |
 | `gate.pending_approvals` | approve 模式下等人确认的动作数 | 见 `sbot docs sbot-use` 的“审批模式” |
@@ -80,8 +81,9 @@ sbot doctor          # 只读，不需要守护进程；有 ERROR 时退出码�
 
 ## hold
 
-hold 是安全闸判定输入或输出危险之后的熔断：所有 QQ 动作（`napcat.*`）被拒绝，回合照常跑，
-消息照收照存。它没有超时，也不会自己消失。
+hold 是安全闸判定输入或输出危险之后的熔断：所有 QQ 动作（`napcat.*`）被拒绝（宿主机配置了
+`blocked_in_hold = true` 的适配器，它的动作也一样），回合照常跑，消息照收照存。它没有超时，
+也不会自己消失。
 
 ```bash
 sbot security status      # hold、estop 与最近 20 条安全事件（判定原因在事件里）

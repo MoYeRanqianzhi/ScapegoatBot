@@ -4,7 +4,7 @@
 
 | 文件 | 内容 | 是否含凭据 |
 |------|------|-----------|
-| `~/.sbot/sbot.toml` | 行为配置，严格 schema | 否（唯一的例外是 MCP 服务器的 `env`，见 `[mcp]`） |
+| `~/.sbot/sbot.toml` | 行为配置，严格 schema | 否（例外是 MCP 服务器与适配器的 `env`，见 `[mcp]`、`[[adapters]]`） |
 | `~/.sbot/models.json` | provider、协议、模型参数 | 否 |
 | `~/.sbot/auth.json` | 所有 API key / token | 是（本机明文） |
 
@@ -29,7 +29,7 @@ SBOT__AGENT__MAX_STEPS=32
 `[1, 2]`）。类型不对或键不存在时启动报错。覆盖只在内存里，不写回文件；agent 经 `/config`
 改配置之后它仍然生效。
 
-环境变量够不到表数组里的项（`[[monitor]]`、`[[mcp.servers]]`、`[[hooks.events]]`）：键名里没有
+环境变量够不到表数组里的项（`[[monitor]]`、`[[mcp.servers]]`、`[[adapters]]`、`[[hooks.events]]`）：键名里没有
 写“第几项”的办法。普通的嵌套表可以（`SBOT__SECURITY__GUARD__MODE`）。
 
 `models_file` / `auth_file` 可以在 `sbot.toml` 里改成绝对路径或相对配置文件目录的路径。
@@ -202,6 +202,21 @@ token 放在 `env` 里：agent 读到的 `/config/mcp` 与 `/config.toml` 把 `e
 `<redacted>`（键名保留），整文件写回时原样带回的占位符会恢复成原值。不要把 token 写进
 `args`，那里不遮蔽。
 
+### `[[adapters]]`
+
+```toml
+[[adapters]]
+name = "home"
+command = "python3"
+args = ["/opt/sbot-adapters/home.py"]
+env = { HOME_API_TOKEN = "..." }
+```
+
+适配器是宿主机上由 sbot 启动的程序，给 agent 的 `API` 加上 `<name>.<动作>` 形式的动作。
+默认没有。它是顶层的表数组：`[[adapters]]` 下面直到下一个 `[…]` 标题的键都归它，放在文件
+末尾最不容易出错。agent 读 `/config` 看得到它（`env` 的值同样显示成 `<redacted>`），但改不了也
+加不了；改动重启后生效。每个键、协议、属性与排错：`sbot docs sbot-adapters`。
+
 ### `[memory]` / `[skills]` / `[style]`
 
 | 节 | 关键键 | 说明 |
@@ -363,7 +378,7 @@ key 放 `auth.json`：
 检查结果写 `security_events`，不写 transcript：
 
 - `medium`：只记录与告警；
-- `high` 而且 agent 照做了：进入 hold（所有 QQ 动作被拒绝）；
+- `high` 而且 agent 照做了：进入 hold（所有 QQ 动作被拒绝，见 `sbot docs sbot-operate security`）；
 - `critical`：进入 hold，并在下一个回合开始前丢弃整个上下文（旧分段留档）。回合照常运行，
   agent 醒来时上下文是干净的，自己复核后解除 hold。
 

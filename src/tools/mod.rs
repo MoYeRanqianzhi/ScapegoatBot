@@ -163,9 +163,11 @@ pub struct ToolRegistry {
     /// 执行上下文；`None` 只用于不依赖 VFS 的测试工具。
     vfs: Option<Arc<VfsStore>>,
     views: Option<Arc<views::Views>>,
-    /// 安全闸；`hold` 期间 API 的 `napcat.*` 分支与 `/config` 写入拒绝。
+    /// 安全闸；`hold` 期间据此拒绝 API 的渠道动作（`napcat.*`）、宿主机设了 `blocked_in_hold`
+    /// 的适配器动作与 `/config` 写入。
     gate: Option<Arc<crate::security::gate::Gate>>,
-    /// 不能做 QQ 操作的 `API` 副本（只有 `native.*` / `api.*`）；没有发送权限的子代理用。
+    /// 不能做 QQ 操作的 `API` 副本（`native.*`、`api.*` 与 `reach` 为 `internal` 的适配器动作）；
+    /// 没有发送权限的子代理用。
     local_api: Option<Arc<dyn Tool>>,
     /// 调用者身份，原样放进每次调用的 [`ToolContext::subagent`]；`None` = 主代理。
     subagent: Option<String>,
@@ -208,7 +210,8 @@ impl ToolRegistry {
         self
     }
 
-    /// 把 `API` 换成只允许 `native.*` / `api.*` 的副本（没有发送权限的子代理）。
+    /// 把 `API` 换成不能做 QQ 操作的副本（没有发送权限的子代理）：只剩 `native.*`、`api.*` 与
+    /// `reach` 为 `internal` 的适配器动作。
     ///
     /// 这份注册表里没有 `API`（子代理的工具集不含它）时什么都不做；有 `API` 却没有副本可换
     /// 时把 `API` 去掉：宁可少一个工具，也不能把完整的发送能力留给不该有它的子代理。

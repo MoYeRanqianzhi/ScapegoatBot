@@ -35,6 +35,23 @@
 
 ### 新增
 
+- 适配器：给 agent 加自己的动作。在 `sbot.toml` 里用 `[[adapters]]` 配置宿主机上的一个程序，
+  sbot 启动它、经 stdin/stdout 说 JSON 行（协议 v1：`describe` 与 `call`），它报告的动作出现在
+  `API` 里，名字是 `<适配器名>.<动作>`（`api.list` 里 `category` 为 `adapter`，另有 `adapters`
+  字段列出每个适配器是否在跑）。每个动作带 `reach`、`requires_owner_intent`、`destructive`
+  属性，没声明的按最严处理，宿主机只能按动作收紧；sbot 调用前按属性检查 owner intent 与子代理
+  权限，`blocked_in_hold = true` 的适配器在 hold 期间拒绝。agent 经 `/config` 只能读到它（`env`
+  的值遮蔽），加不了也改不了。进程退出或调用在传输上出错后，下次用到时自动重启一次；已经发出
+  的调用不会重放。新 skill `sbot docs sbot-adapters` 讲协议、写法、配置、属性与排错，带一个
+  可以直接改的 Python 示例（`sbot docs sbot-adapters adapter_echo.py`）。默认没有适配器，已有
+  配置不用改；`napcat`、`qq`、`native`、`agent`、`api`、`local`、`mcp` 是保留名。
+- `sbot status` 多了 `agent.adapters`：每个启用的适配器是 `ready`（带动作数）、`busy`、
+  `restart_pending` 还是 `failed`（后两个带原因）；读状态不会等待或重启适配器。适配器启动或
+  重启成功时日志写 `adapter ready`。
+- `sbot chat --wait`：等这个控制回合跑完，把模型最后的回答打印在终端上（stdout 上只有回答
+  本身）；回答被截断或回合提前结束时 stderr 另有一行 `turn ended early: <原因>`，回合失败时
+  命令以 `turn_failed` 报错。不加 `--wait` 时行为不变。以前控制通道的回答在宿主机上看不到，
+  只能等 agent 在 QQ 上发消息或者翻日志。
 - 压缩摘要提前在后台准备：上下文到压缩阈值的 80%（`[compaction].precompact_percent`，0 关闭）
   后，回合一结束就在后台请求摘要，下一个回合开头直接装上，准备期间新到的消息原样接在后面。
   以前要等到超过阈值才在回合开头当场摘要，这一次回合要多等一个模型请求。后台还没算完就到了

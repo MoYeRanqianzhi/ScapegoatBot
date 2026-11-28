@@ -72,11 +72,14 @@
 - `[monitor.lifecycle].catch_up` 只支持 `coalesce` 与 `skip`；补投只针对配置文件里的
   定时源（`Monitor add` 不接受 `catch_up`：运行时 monitor 重启即消失）。`coalesce` 不论错过
   多少次都只补投一次，事件里写明错过的次数（最多计到 1000）。
-- `sbot doctor` 是只读的：它发现的问题需要你按提示手工修复。它不检查 MCP 服务器，也不连
-  NapCat。
-- MCP 服务器进程的 stderr 不进 agent 的上下文，只进 sbot 的日志：平时每行一条 `debug`
-  （`MCP stderr: …`，要 `RUST_LOG=debug` 才看得到），服务器启动失败时最后 20 行按 `warn`
-  写出。每行最多留 4 KiB。
+- `sbot doctor` 是只读的：它发现的问题需要你按提示手工修复。它不启动 MCP 服务器与适配器
+  （适配器只检查配置写得对不对），也不连 NapCat。
+- MCP 服务器与适配器进程的 stderr 不进 agent 的上下文，只进 sbot 的日志：平时每行一条
+  `debug`（`MCP stderr: …` / `Adapter stderr: …`，要 `RUST_LOG=debug` 才看得到），启动失败时
+  最后 20 行按 `warn` 写出。每行最多留 4 KiB。
+- 适配器：同一个适配器同一时间只处理一个请求；`describe` 10 秒、调用 30 秒超时，一帧最多
+  1 MiB；启动或自动重启失败之后不再尝试，直到 sbot 重启；配置与脚本的改动都要重启 sbot。
+  协议 v1 没有事件，适配器不能主动唤醒 agent（要定时就用 monitor）。
 - 文件头损坏的消息文件（`message file has no usable header`）不会进索引，启动时的
   文件数校验因此每次都不一致，每次启动都会重建一遍索引；把这个文件移出
   `~/.sbot/data/messages/`（或从备份恢复）即可停止。

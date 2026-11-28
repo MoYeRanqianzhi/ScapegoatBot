@@ -1,6 +1,6 @@
 ---
 name: sbot
-description: Entry point for working with ScapegoatBot (the `sbot` binary), a QQ agent that replies on its owner's behalf through NapCat. Use this first whenever a task mentions sbot, ScapegoatBot, a QQ bot or agent on NapCat / OneBot 11, `~/.sbot`, `SBOT_HOME` or `sbot.toml` — it shows how to find out what state an installation is in and which sbot skill (deploy, use, operate) covers the task at hand.
+description: Entry point for working with ScapegoatBot (the `sbot` binary), a QQ agent that replies on its owner's behalf through NapCat. Use this first whenever a task mentions sbot, ScapegoatBot, a QQ bot or agent on NapCat / OneBot 11, `~/.sbot`, `SBOT_HOME` or `sbot.toml` — it shows how to find out what state an installation is in and which sbot skill (deploy, use, operate, adapters) covers the task at hand.
 ---
 
 # sbot：从哪里开始
@@ -50,7 +50,7 @@ sbot doctor          # 只读自检：配置、凭据、密钥、数据库；守
   | `no_provider` | 主模型用不了（清单里没有，或缺凭据）；改好配置后重启 |
 
   再看 `napcat.connected`（此刻是否连着）、`agent.self_id`（登录的 QQ）、`hold`、`estop`、
-  `ai_enabled`。每个字段的含义在 `sbot-operate`。
+  `ai_enabled`，配了适配器时还有 `agent.adapters`。每个字段的含义在 `sbot-operate`。
 
 ## 该读哪一个
 
@@ -59,6 +59,7 @@ sbot doctor          # 只读自检：配置、凭据、密钥、数据库；守
 | 安装、接 NapCat、填凭据、第一次启动、交给服务管理器、升级、再开一个实例、换机器 | `sbot-deploy` |
 | 日常命令、给它下指令、审批、换模型、调人设与记忆、让它订阅事件 | `sbot-use` |
 | 不回复、hold、起不来、备份与恢复、磁盘与配额、它做不到什么 | `sbot-operate` |
+| 给 agent 加它现在做不到的动作（控制家里的设备、查内部服务、跑本机脚本）：写和配置适配器 | `sbot-adapters` |
 
 配置项的完整说明在 `sbot docs sbot-deploy configuration`；安全模型在
 `sbot docs sbot-operate security`。
@@ -71,8 +72,8 @@ sbot doctor          # 只读自检：配置、凭据、密钥、数据库；守
   `/USER.md`、`/MEMORY.md` 是它自己的文件；`/messages`、`/inbox`、`/config`、`/system`
   是运行时生成的视图。你在宿主机上看不到这些路径——要读写它们，用 `sbot chat` 让
   agent 自己做。
-- **hold**：安全闸判定危险后的熔断：所有 QQ 动作被拒绝，回合照常跑。它没有超时，由 agent
-  自己复核上下文后解除。
+- **hold**：安全闸判定危险后的熔断：所有 QQ 动作（以及标了 `blocked_in_hold` 的适配器动作）
+  被拒绝，回合照常跑。它没有超时，由 agent 自己复核上下文后解除。
 
 ## 两条不要做的事
 

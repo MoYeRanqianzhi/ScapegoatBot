@@ -120,7 +120,7 @@ agent 不直接接触宿主文件系统。它看到一个 POSIX 风格的虚拟�
 
 | 工具 | 说明 |
 |------|------|
-| `API` | 唯一的 QQ 动作入口，也是下载、图片处理等本地动作的入口；`api.list` / `api.help` 查表 |
+| `API` | 唯一的 QQ 动作入口，也是下载、图片处理等本地动作与宿主机适配器动作的入口；`api.list` / `api.help` 查表 |
 | `Skill` | 加载 `/skills/<name>/SKILL.md` 与资源清单 |
 | `WebSearch` / `WebFetch` | 搜索 / 抓取；由服务端工具或你配置的后端执行 |
 | `Monitor` | 增删查事件订阅，手动触发一次 |
@@ -132,7 +132,7 @@ agent 不直接接触宿主文件系统。它看到一个 POSIX 风格的虚拟�
 `external_read` 从外部读、`external_write` 对外产生后果）、`requires_owner_intent`、`destructive`。
 hold、发送范围、主人保护、子代理限制都按这些属性与“谁来执行”判断。现有的命名空间：
 
-- `napcat.*`：经 NapCat 执行的 QQ 操作，唯一会被别人看到的动作。hold 期间全部拒绝。
+- `napcat.*`：经 NapCat 执行的 QQ 操作。hold 期间全部拒绝。
 - `native.*`：sbot 进程自己执行的动作（图片处理、下载），hold 期间照常可用。下载会访问外网
   （`reach = external_read`），图片处理读写 VFS 并读取本机字体。
   - `native.media.image.*`（sbot 自己执行 → 媒体 → 图片）：`info`、`transform`（裁剪/任意角度
@@ -150,6 +150,10 @@ hold、发送范围、主人保护、子代理限制都按这些属性与“谁�
   （上下文与 hold 属于主代理，子代理调用会被拒绝）。
 - `api.*`：`list`（`namespace` 按层级前缀过滤，如 `native.media`；另有分类/关键词/分页）、
   `help`（单个 action 的 schema、属性与示例）。
+- 其它命名空间：主人在宿主机上配置的适配器提供的动作（`category` 是 `adapter`），命名空间就是
+  适配器的名字，例如 `home.turn_off_lights`。`api.list` 的 `adapters` 字段列出每个适配器是否在跑。
+  属性由适配器声明、宿主机可以收紧；agent 自己加不了也改不了。写法与配置：
+  `sbot docs sbot-adapters`。
 
 `Read` 读取 VFS 图片时会把图片作为 tool result 的 image attachment 交给 provider。
 `native.media.image.*` 的结果只是一段 JSON（输出文件的路径与尺寸），要看处理后的图片再
@@ -201,9 +205,9 @@ notice/request/meta/unknown 原始事件（正文已解密）。
   内置工具的名字（没有 `MCP`），区分大小写；写了不认识的名字，`spawn` 这个定义时直接报错
   （`lists unknown tools`，并列出能写的名字），不会启动一个少了工具的子代理。子代理用的模型始终是主 agent
   当前的模型，不能单独指定。
-- 工具集强制是父代理的子集。子代理的 `API` 默认只有 `native.*` 与 `api.*`，不能做任何 QQ
-  操作（`napcat.*` 的查询也不行）；只有自定义定义写了 `allow_send: true` 才拿到完整的
-  `API`。`agent.*` 对任何子代理都拒绝。`general` 的工具：`Read`/`LS`/`Stat`/`Glob`/`Grep`、
+- 工具集强制是父代理的子集。子代理的 `API` 默认只有 `native.*`、`api.*` 与 `reach` 为
+  `internal` 的适配器动作，不能做任何 QQ 操作（`napcat.*` 的查询也不行）；只有自定义定义写了
+  `allow_send: true` 才拿到完整的 `API`。`agent.*` 对任何子代理都拒绝。`general` 的工具：`Read`/`LS`/`Stat`/`Glob`/`Grep`、
   `Write`/`Edit`/`MV`/`CP`/`Mkdir`、`API`、`WebSearch`/`WebFetch`、`Monitor`（没有 `RM`）；
   `docs` 是只读文件工具加 `API`；`explore` / `plan` 只有只读文件工具。子代理拿不到由
   provider 执行的服务端工具：`WebSearch` / `WebFetch` 走服务端时，子代理没有这两个工具。

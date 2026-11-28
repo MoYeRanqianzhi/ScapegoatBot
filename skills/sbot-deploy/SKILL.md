@@ -126,16 +126,17 @@ sbot status
 | `napcat.connected` | `true` | 同上 |
 | `agent.self_id` | 登录的 QQ 号 | `null` 说明 agent 还没建起来 |
 | `hold`、`estop` | `false` | 见 `sbot docs sbot-operate` |
+| `agent.adapters` | 配了适配器时每个都是 `ready` | 见 `sbot docs sbot-adapters`；没配时是 `[]` |
 
 然后让模型真的跑一个回合，先走控制通道（不需要 QQ 消息）：
 
 ```bash
-sbot chat "Reply with exactly: live-ok"
+sbot chat --wait "Reply with exactly: live-ok"
 ```
 
-命令立刻返回 `{"accepted": true, ...}`——这只表示指令被接受，回合在后台跑，模型的输出
-不会打印在终端上。看守护进程的日志：出现 `control turn finished stop=EndTurn` 说明模型
-调用、凭据与落盘都通了；出现 `control turn failed` 时后面跟着原因（多半是 key 或地址不对）。
+`--wait` 等回合跑完，把模型的回答打印在终端上：看到 `live-ok` 就说明模型调用、凭据与落盘
+都通了。失败时命令报错，后面跟着原因（多半是 key 或地址不对）；守护进程的日志里同时有一条
+`control turn failed`。
 
 再走一次真实的 QQ 路径：在一个它在的群里，用别的号 @ 它。默认只有两种消息会唤醒它——
 @ 本账号（含 @全体）的消息，以及主人发来的消息；**别人发来的私聊只进收件箱，不会触发

@@ -7,7 +7,7 @@ sbot status          # 需要守护进程在跑；输出一份 JSON
 sbot doctor          # 只读检查配置、凭据、密钥、数据库与索引；守护进程没跑也能用
 ```
 
-`doctor` 不修数据；它报 `ERROR` 的地方按提示修。它不检查 MCP 服务器，也不连 NapCat。
+`doctor` 不修数据；它报 `ERROR` 的地方按提示修。它不启动 MCP 服务器与适配器，也不连 NapCat。
 
 日志写到 stderr，默认级别 `info`；要看下面标着“debug”的行，用环境变量 `RUST_LOG=debug`
 启动。由服务管理器托管时日志在它那里（`journalctl -u sbot`）；用 `sbot restart` 拉起的进程
@@ -166,6 +166,15 @@ sbot resume          # 删除 ESTOP
   最后 20 行（服务器没打印任何东西时没有这一条）。运行中的 stderr 是 `debug` 级的
   `MCP stderr: …`（`RUST_LOG=debug`）；
 - 单次请求 30 秒超时；结果被截断会显式标注。
+
+## 适配器
+
+- 先看 `sbot status` 的 `agent.adapters`：`ready` 正常；`restart_pending` 会在 agent 下次用到
+  它时自动重启一次；`failed` 要修好后重启 sbot；
+- 启动失败的日志是 `adapter failed to start`（带原因），前面可能有 `Adapter stderr before it
+  failed:` 加它 stderr 的最后 20 行；正常启动是 `adapter ready`（带 `actions` 数）；
+- 每条报错的含义、手测方法与修法：`sbot docs sbot-adapters` 的“出了问题”，报错原文的完整
+  列表在 `sbot docs sbot-adapters protocol`。
 
 ## 命令报错
 

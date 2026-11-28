@@ -114,6 +114,14 @@ enabled = false
 # env = { FOO = "bar" }
 # enabled = true
 
+# 适配器：可选，默认没有。宿主机上由 sbot 启动的程序，给 agent 的 API 加上 home.<动作> 这样的
+# 动作；它是顶层的表数组，不属于 [mcp]。写法、协议与属性见 `sbot docs sbot-adapters`。
+# [[adapters]]
+# name = "home"
+# command = "python3"
+# args = ["/opt/sbot-adapters/home.py"]
+# env = { HOME_API_TOKEN = "..." }
+
 [memory]
 # 记忆是 VFS 里的普通文件（/USER.md、/MEMORY.md、/memory/*.md），agent 用文件工具读写。
 # enabled：后台复盘是否把候选追加进记忆。

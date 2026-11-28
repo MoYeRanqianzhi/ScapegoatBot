@@ -12,9 +12,12 @@ QQ 消息，用可配置的 LLM 生成回复，并把所有状态集中在本机
 - **拟人回复**：静态提示词 + owner context + `/USER.md` + 记忆索引 + 风格画像 +
   技能索引；运行时上下文每回合单独注入。
 - **工具**：11 个文件工具（Read / Write / Edit / LS / Grep / Glob / RM / MV / CP /
-  Mkdir / Stat）、`API`（QQ 动作，以及下载、图片处理等本地动作）、`Skill`、
+  Mkdir / Stat）、`API`（QQ 动作、下载与图片处理等本地动作，以及适配器提供的自定义动作）、`Skill`、
   `WebSearch` / `WebFetch`、`Monitor`、`Agent`（子代理）、`MCP`（可选）。记忆是 VFS 里的
   普通文件，agent 用文件工具读写。
+- **自定义动作**：宿主机上配置的适配器（sbot 启动的程序，stdio 上说 JSON 行）给 `API` 加上
+  自己的动作；每个动作带属性（是否对外产生后果、要不要主人亲口要求），sbot 调用前按属性检查，
+  agent 自己加不了。见 `sbot docs sbot-adapters`。
 - **子代理**：`general` / `explore` / `plan` / `docs` 内置类型 + `/agents/*.md`
   自定义定义；独立上下文、工具集强制为父代理子集、支持嵌套与 monitor 绑定。
 - **动态视图**：`/messages`、`/inbox`、`/sessions`、`/friends`、`/groups`、
@@ -118,7 +121,7 @@ url = "ws://127.0.0.1:3001"
 | `sbot stop` / `restart` | 停止 / 重启 |
 | `sbot status` | 运行状态、模型、hold、用量 |
 | `sbot ai start\|stop` | 只控制 LLM 调用；消息接收与存储不中断 |
-| `sbot chat "<text>" [--scope group:<gid>\|private:<qq>]` | 从控制通道给 agent 一句话；`--scope` 指明针对的会话 |
+| `sbot chat "<text>" [--wait] [--scope group:<gid>\|private:<qq>]` | 从控制通道给 agent 一句话；`--wait` 等回合结束并打印它的回答，`--scope` 指明针对的会话 |
 | `sbot pause` / `resume` | 写 / 删除 `ESTOP`，暂停新回合 |
 | `sbot security status\|resume` | 查看 hold 与最近安全事件 / 重新过闸 |
 | `sbot gate pending\|approve\|reject` | `approve` 模式的待确认动作与裁决 |
@@ -134,8 +137,8 @@ url = "ws://127.0.0.1:3001"
 ## 安全模型
 
 - **两层内容闸**：输入与输出各过一遍；规则层先行，Jev 或主模型分类器补充。
-  `enforce` 命中后写 `SECURITY_HOLD`，仅 `napcat.*` 被拒绝；Web/MCP、文件以及
-  `native.*`/`agent.*`/`api.*` 仍可用。默认 `shadow`（只记录）；启用 `enforce` 前请配好分类器
+  `enforce` 命中后写 `SECURITY_HOLD`，`napcat.*` 与宿主机设了 `blocked_in_hold` 的适配器动作
+  被拒绝；Web/MCP、文件、其余适配器以及 `native.*`/`agent.*`/`api.*` 仍可用。默认 `shadow`（只记录）；启用 `enforce` 前请配好分类器
   或显式 `backend = "off"`。
 - **动作门禁**：`trusted` / `auto` / `approve`；`auto` 拦截速率超限、同 chat 重复、
   跨群同文与无 owner intent 的 @全体；`approve` 通过 `sbot gate` 一次性批准。
