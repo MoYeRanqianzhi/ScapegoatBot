@@ -20,15 +20,16 @@ pub(super) fn ensure_default_config(path: &Path) -> Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
-    let text = toml::to_string_pretty(&SbotConfig::default())
-        .context("cannot serialize the default configuration")?;
+    // 序列化默认值会用空数组占住表数组的键，之后追加 [[monitor]] 等段落就会冲突。
+    // 写带说明的样例，让这些段落可以直接追加到文件末尾。
+    let text = include_bytes!("../../skills/sbot-deploy/references/sbot.example.toml");
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
     {
         Ok(mut file) => {
-            file.write_all(text.as_bytes())
+            file.write_all(text)
                 .with_context(|| format!("cannot write {}", path.display()))?;
             info!(path = %path.display(), "created default configuration");
             Ok(())
@@ -162,6 +163,101 @@ pub(super) async fn terminate_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_config_is_the_commented_sample_with_one_disabled_monitor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sbot.toml");
+        ensure_default_config(&path).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut config = SbotConfig::load(&path).unwrap().config;
+        config
+            .validate_with_models(&crate::config::ModelsFile::embedded().unwrap())
+            .unwrap();
+        let monitors = std::mem::take(&mut config.monitor);
+        let entries: Vec<_> = monitors
+            .iter()
+            .map(|monitor| (monitor.name.as_str(), monitor.enabled))
+            .collect();
+        assert_eq!(
+            (
+                entries,
+                toml::Value::try_from(config).unwrap(),
+                text == include_str!("../../skills/sbot-deploy/references/sbot.example.toml"),
+            ),
+            (
+                vec![("at-me", false)],
+                toml::Value::try_from(SbotConfig::default()).unwrap(),
+                true,
+            )
+        );
+    }
+
+    #[test]
+    fn generated_config_accepts_appended_monitor_and_adapter_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sbot.toml");
+        ensure_default_config(&path).unwrap();
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(
+            r#"
+[[monitor]]
+name = "security-watch"
+source = { internal = { kind = "security" } }
+
+[[adapters]]
+name = "example"
+command = "python3"
+"#
+            .as_bytes(),
+        )
+        .unwrap();
+        drop(file);
+
+        let config = SbotConfig::load(&path)
+            .expect("tables can be appended to a generated config")
+            .config;
+        assert_eq!(
+            (
+                config.monitor[1].name.as_str(),
+                config.adapters[0].name.as_str()
+            ),
+            ("security-watch", "example")
+        );
+    }
+
+    #[test]
+    fn generated_config_can_disable_napcat_without_overwriting_the_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sbot.toml");
+        ensure_default_config(&path).unwrap();
+
+        // 改样例里已有的键；插入第二行会让 TOML 解析失败。
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut document: toml_edit::DocumentMut = text.parse().unwrap();
+        document["napcat"]["enabled"] = toml_edit::value(false);
+        let edited = document.to_string();
+        std::fs::write(&path, &edited).unwrap();
+        ensure_default_config(&path).unwrap();
+
+        let config = SbotConfig::load(&path).unwrap().config;
+        assert_eq!(
+            (
+                std::fs::read_to_string(&path).unwrap() == edited,
+                config.napcat.enabled,
+                config
+                    .monitor
+                    .iter()
+                    .any(|monitor| monitor.name == "at-me" && !monitor.enabled),
+            ),
+            (true, false, true)
+        );
+    }
 
     #[test]
     fn second_instance_cannot_lock_same_file() {
