@@ -527,3 +527,15 @@ A – D 各自都能独立发版、独立验证。E 值得单独再写一份设�
   等待回包也遮蔽了 `Bearer ` 和 `access_token=`。有详情和无详情的 CLI 错误都写 stderr 并返回失败。
 - 2026-11-29：墙钟与 token 预算用已用量和上限解释 `--wait` 的失败；保留原告警，不另发 `Error` 事件，以免重复记日志。无详情时不再误指模型请求。
   回合计时改用与请求超时相同的 Tokio 单调钟：暂停时钟下，旧时钟仍发第二次请求而走请求超时（`waiting_chat_names_the_wall_clock_budget`）。
+- 2026-11-29 负责人：D 收尾。代码、文档都已合进 main。盲测 3（无上下文的 agent 只凭 `sbot docs` 装一个
+  不接 QQ 的实例）暴露的问题分两类：代码上的交给 Codex 做成 task 12（`--wait` 失败时说原因并退出 1、
+  第一次启动写带注释的样例、重定向的日志不带颜色码）；文档上的负责人改（不接 QQ 的实例、定时器例子、
+  宿主机文件只能经适配器或 MCP、已有的节改值而不是再写一个同名表头）。`tests/config_example.rs` 的
+  `merge_into` 按“同名的表改值、新的表追加”检查部署文档里的片段，与文档的说法一致。用真实二进制端到端
+  看过一次：本地假 provider 回 403 并在正文里回显 key，`sbot chat --wait` 输出
+  `turn failed: Auth (HTTP 403): …<redacted>…`、退出 1，日志里也是 `<redacted>`；日志重定向进文件后没有
+  ESC 字节；第一次启动生成的 `sbot.toml` 与样例逐字节相同。终端里仍带颜色这一侧没有实测。
+- 2026-11-29 负责人：两个没做的想法，等用户定要不要做。一是 `sbot status` 列出已加载的 monitor 和下次
+  触发时间（盲测 3 的部署者在宿主机上没法确认定时器已经装上，只能等它触发）；二是 provider 自己报出
+  error 类停止原因（Anthropic 的 `aborted`、Responses 的 `status = failed`）时 `--wait` 只有兜底的
+  `the turn ended with an error (see the daemon log)`，日志里也只有 `stop=Error`。下一步是 E1。
