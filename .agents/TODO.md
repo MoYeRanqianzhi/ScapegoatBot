@@ -34,9 +34,19 @@ PR 本身没有动——合并 / 关闭 PR 没有得到用户的授权；内容�
 CHANGELOG；Codex 写代码与测试、跑检查，并且边做边把决定记进对应的计划文件。每个任务在
 `codex/<任务>` 分支上做，审完快进合并。
 
-- [ ] **依赖：chrono 必须换掉**（用户 2026-11-28：RUSTSEC-2026-0543 宣布 chrono 不再维护，
-      “不支持了就一定不能用”；倾向 jiff，但要先核实合适）。CI 的 `deny` 在这之前一直是红的，
-      也就不能发版。同一批顺带审查其余直接依赖（维护状态、星数、有没有明显更好的替代品）。
+- [ ] **依赖审查剩下的**（2026-11-28 审查了全部直接依赖；chrono → jiff、fs2 → std + fs4、
+      hkdf + sha2、rustix 已做完，见 `memory/time-handling.md` 与 CHANGELOG）：
+  - `reqwest` 停在 0.12（最后发布 2025-12）；0.13.4 修了“协议变化时重定向剥离敏感头”，0.13.5
+    修了代理认证。本程序带着 provider 的 API key 发请求，值得升；但 0.13 改了 TLS 特性名、默认
+    crypto provider（aws-lc，许可证要过 deny）、默认证书校验方式，要单独一个任务先核实。
+  - `toml` 1.x、`toml_edit` 0.25、`base64` 0.23（默认开 `simd-unsafe`，升级时考虑关默认特性）、
+    `tokio-tungstenite` 0.30（vendor 的 napcat-link 也固定 0.26；它的 `sha1` 让旧版 `digest`
+    还留在锁文件里）。Dependabot 的 PR 上限 5 个已满（#8–#12），新的更新提不出来；PR 合并 /
+    关闭没有授权，内容在本地重做。
+  - `dirs` 保留：`std::env::home_dir` 在 Windows 上优先 `USERPROFILE`，`dirs` 用注册的用户目录，
+    换掉后同一台机器可能找到另一个 `~/.sbot`，看起来像数据丢了（Codex 2026-11-28 实测）。
+  - 留意：`rusqlite` 0.43 与 `uuid` 1.29 的 MSRV 正好是 1.89，下次升级多半要抬 MSRV；
+    `ttf-parser` 不再维护（已在 `deny.toml` 忽略，经 ab_glyph，没有替代）。
 - [ ] **命名与可扩展性，A – E 全做**（用户选“按设计稿全做”）。设计、每步的边界与验证方式在
       [`plan/2026-11-17-channels-and-custom-actions.md`](plan/2026-11-17-channels-and-custom-actions.md)。
       每一步单独提交、单独验证；每一步都同步改 `skills/`，C 另加讲适配器的 skill。

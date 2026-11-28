@@ -6,6 +6,7 @@
 - [安全闸语义](memory/security-gate-semantics.md) -- shadow/enforce、fail-closed、llm 后端装入、hold 只拦 napcat.*、resume 复核
 - [存储不变量](memory/storage-invariants.md) -- append 串行、(chat, message_id) 去重、索引校验、文件头加密、迁移 v13
 - [压缩的不变量](memory/compaction.md) -- 准备与安装分离、安装前校验快照与分段、后缀原样接回、后台不做安全复核；改压缩前读
+- [时间处理](memory/time-handling.md) -- 时间用 jiff；落盘 `+00:00`、文件名格式、外部时间戳的校验、定时器的夏令时规则；改时间相关代码前读
 - [图片工具 local.media.image.*](memory/image-tools.md) -- 5 个 action、系统字体约束、依赖与模块命名坑
 - [功能范围纠正](memory/feature-scope-correction.md) -- 不要把代码限制升级成需求；禁止内置字体
 - [工具表](memory/tool-surface.md) -- 没有 Memory / Download 工具；API 前缀只是命名空间，`local` 改名 `native`，要能接任意渠道与自定义 action（已确认，在做）；新增顶层工具要用户同意
@@ -21,4 +22,3 @@
 - [Prompt Catalog](plan/2026-10-29-prompt-catalog.md) -- 模型面文本（工具描述、压缩、子代理、门禁提示）的英文稿
 - [安全分类器调研](plan/2026-10-30-step-guard-research.md) -- Jev 单遍决策模型的能力边界与真实 API 结果
 - [0.2 代码审查快照（2026-11-03）](plan/2026-11-03-code-review.md) -- alpha.12 时的问题清单；修复前快照，不代表现状
-- [时间处理](memory/time-handling.md) -- UTC 写入与归档格式、文件命名、本地调度和 DST 的兼容约束
