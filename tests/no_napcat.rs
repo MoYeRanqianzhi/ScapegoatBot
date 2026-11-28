@@ -102,6 +102,8 @@ source = {{ internal = {{ kind = "security" }} }}
     let logs = std::fs::File::create(home.join("daemon.log")).unwrap();
     sbot(home)
         .arg("start")
+        // 只验证重定向本身的着色判断，不让外层环境的 NO_COLOR 提前关闭颜色。
+        .env_remove("NO_COLOR")
         .stdout(Stdio::from(logs.try_clone().unwrap()))
         .stderr(Stdio::from(logs))
         .spawn()
@@ -321,6 +323,10 @@ async fn daemon_runs_a_control_turn_without_napcat() {
     // 这是启动与回合的验收；结束测试守护进程后，示例适配器读到 stdin EOF 即退出。
     child.kill().await.unwrap();
     let logs = std::fs::read_to_string(home.path().join("daemon.log")).unwrap();
+    assert!(
+        !logs.contains('\x1b'),
+        "redirected logs contain ANSI escapes: {logs:?}"
+    );
     assert_eq!(
         logs.matches("NapCat is disabled; the agent runs without a chat channel")
             .count(),

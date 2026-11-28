@@ -7,7 +7,7 @@
 //! 实现：每个日志事件拿到一个新的 [`Redacting`] 写入器，事件的全部字节先进缓冲，
 //! 写入器被丢弃时遮蔽后一次写出（tracing-subscriber 的 fmt 层每个事件取一次写入器）。
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -37,11 +37,15 @@ pub fn redact(text: &str) -> std::borrow::Cow<'_, str> {
 /// stdout 留给 `start` 时给人看的提示，日志不混进去。
 pub fn init() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt()
+    let mut subscriber = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(RedactingStderr)
-        .with_target(false)
-        .init();
+        .with_target(false);
+    // 文件和管道不需要终端转义码；真实终端仍沿用 formatter 默认值，包括 NO_COLOR。
+    if !std::io::stderr().is_terminal() {
+        subscriber = subscriber.with_ansi(false);
+    }
+    subscriber.init();
 }
 
 /// 为每个日志事件产出一个写到 stderr 的 [`Redacting`] 写入器。
