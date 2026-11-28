@@ -448,7 +448,7 @@ fn print_chat_reply(
     if reason == "error" {
         let error = payload["error"]
             .as_str()
-            .unwrap_or("the model call did not complete (see the daemon log)");
+            .unwrap_or("the turn ended with an error (see the daemon log)");
         writeln!(stderr, "turn failed: {error}")?;
         // 失败诊断已写出；返回退出码而不是 Err，避免入口再次打印一条错误。
         return Ok(ExitCode::FAILURE);
@@ -672,12 +672,13 @@ mod tests {
         ] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
-            let _ = print_chat_reply(
+            let status = print_chat_reply(
                 &json!({"reply": reply, "stop_reason": "end_turn"}),
                 &mut stdout,
                 &mut stderr,
             )
             .unwrap();
+            assert_eq!(status, ExitCode::SUCCESS);
             assert_eq!(stdout, expected.as_bytes());
             assert!(stderr.is_empty());
         }
@@ -696,12 +697,13 @@ mod tests {
         ] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
-            let _ = print_chat_reply(
+            let status = print_chat_reply(
                 &json!({"reply": reply, "stop_reason": reason}),
                 &mut stdout,
                 &mut stderr,
             )
             .unwrap();
+            assert_eq!(status, ExitCode::SUCCESS);
             assert_eq!(stdout, expected_stdout.as_bytes());
             assert_eq!(stderr, expected_stderr.as_bytes());
         }
@@ -720,7 +722,7 @@ mod tests {
             (
                 json!({"reply": "", "stop_reason": "error"}),
                 "",
-                "turn failed: the model call did not complete (see the daemon log)\n",
+                "turn failed: the turn ended with an error (see the daemon log)\n",
             ),
         ] {
             let mut stdout = Vec::new();

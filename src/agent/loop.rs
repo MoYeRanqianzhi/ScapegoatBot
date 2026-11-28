@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use crate::providers::{
@@ -132,7 +133,7 @@ pub struct LoopOutcome {
     pub turns: u32,
     /// 模型消息的停止原因可能与循环不同（例如无工具的截断仍走正常收尾）。
     pub(crate) final_assistant: Option<FinalAssistant>,
-    /// 本回合最后一条 `Error` 事件的消息；有些 `Error` 停止原因没有对应的事件。
+    /// 本回合最后一条 `Error` 事件的消息，或只记告警的预算停止详情。
     pub(crate) last_error: Option<String>,
 }
 
@@ -279,8 +280,8 @@ impl AgentLoop {
         }
     }
 
-    /// 下一步之前检查回合预算：墙钟时间、本回合 token、步数。超限时记日志（步数超限另发
-    /// 一条 `Error` 事件）并返回 `false`，调用方以 `Error` 结束回合。
+    /// 下一步之前检查回合预算：墙钟时间、本回合 token、步数。超限时保存失败详情并返回
+    /// `false`，以 `Error` 结束回合。墙钟与 token 预算已有告警，不另发 `Error` 事件重复记日志。
     async fn within_limits(
         &self,
         progress: &mut Progress,
@@ -294,6 +295,11 @@ impl AgentLoop {
                 limit = self.config.max_wall_secs,
                 "turn wall-clock budget exhausted"
             );
+            progress.last_error = Some(format!(
+                "turn wall-clock budget exhausted ({} of {} s)",
+                progress.started.elapsed().as_secs(),
+                self.config.max_wall_secs,
+            ));
             return false;
         }
         if self.config.max_turn_tokens > 0 && progress.meter.spent() >= self.config.max_turn_tokens
@@ -303,6 +309,11 @@ impl AgentLoop {
                 limit = self.config.max_turn_tokens,
                 "turn token budget exhausted"
             );
+            progress.last_error = Some(format!(
+                "turn token budget exhausted ({} of {} tokens)",
+                progress.meter.spent(),
+                self.config.max_turn_tokens,
+            ));
             return false;
         }
         if progress.turns > self.config.max_steps {
@@ -346,7 +357,7 @@ impl AgentLoop {
     async fn request_before_deadline(
         &self,
         request: &LlmRequest,
-        started: std::time::Instant,
+        started: Instant,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<AssistantMessage, ProviderError> {
         if self.config.max_wall_secs == 0 {
@@ -822,7 +833,8 @@ struct Progress {
     usage: Usage,
     meter: TurnMeter,
     turns: u32,
-    started: std::time::Instant,
+    /// 回合预算检查与请求超时使用同一个单调时钟。
+    started: Instant,
     /// 自上次输入闸以来新进入上下文的文本；输入闸只检查这段增量。
     input_delta: String,
     last_error: Option<String>,
@@ -834,7 +846,7 @@ impl Progress {
             usage: Usage::default(),
             meter: TurnMeter::default(),
             turns: 0,
-            started: std::time::Instant::now(),
+            started: Instant::now(),
             input_delta: String::new(),
             last_error: None,
         }

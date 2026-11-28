@@ -1101,7 +1101,8 @@ mod tests {
 
     mod chat {
         use super::*;
-        use crate::agent::AgentMessage;
+        use crate::agent::{AgentMessage, Usage};
+        use crate::config::BudgetConfig;
         use crate::config::models::Protocol;
         use crate::ipc::e2e_tests::{connect_with_retry, test_endpoint};
         use crate::providers::{EventReceiver, LlmRequest, Provider, ProviderError, ProviderEvent};
@@ -1394,6 +1395,62 @@ mod tests {
             assert_eq!(payload["stop_reason"], "error");
             assert_eq!(payload["reply"], "at the limit");
             assert_eq!(payload["error"], "step limit 2 reached");
+        }
+
+        #[tokio::test]
+        async fn waiting_chat_names_the_turn_token_budget() {
+            let dir = tempfile::tempdir().unwrap();
+            let limit = BudgetConfig::default().turn_tokens;
+            let spent = limit + 10_000;
+            let mut turn = text_turn("at the token limit", StopReason::PauseTurn);
+            turn.insert(
+                1,
+                ProviderEvent::Usage(Usage {
+                    output_tokens: spent,
+                    ..Usage::default()
+                }),
+            );
+            let (runtime, log, _subscriber) = runtime(dir.path(), vec![turn], None).await;
+            let payload = runtime.handle(chat(true)).await.payload.unwrap();
+            assert_eq!(payload["stop_reason"], "error");
+            assert_eq!(
+                payload["error"],
+                format!("turn token budget exhausted ({spent} of {limit} tokens)")
+            );
+            let log = log.text();
+            assert!(log.contains("turn token budget exhausted"), "{log}");
+            assert!(!log.contains("agent error"), "{log}");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn waiting_chat_names_the_wall_clock_budget() {
+            let dir = tempfile::tempdir().unwrap();
+            let limit = BudgetConfig::default().round_trip_wall_secs;
+            let block = Arc::new(BlockedModel::default());
+            let (runtime, log, _subscriber) = runtime(
+                dir.path(),
+                vec![text_turn("at the wall-clock limit", StopReason::PauseTurn)],
+                Some(block.clone()),
+            )
+            .await;
+            let (response, ()) = tokio::join!(runtime.handle(chat(true)), async {
+                timeout(Duration::from_secs(5), block.entered.notified())
+                    .await
+                    .unwrap();
+                // 先让本次请求可完成，再在同一轮 poll 推进时钟：先取已就绪的流，
+                // 下一步才命中回合预算，而不是把这次请求变成超时。
+                block.release.notify_one();
+                tokio::time::advance(Duration::from_secs(limit)).await;
+            });
+            let payload = response.payload.unwrap();
+            assert_eq!(payload["stop_reason"], "error");
+            assert_eq!(
+                payload["error"],
+                format!("turn wall-clock budget exhausted ({limit} of {limit} s)")
+            );
+            let log = log.text();
+            assert!(log.contains("turn wall-clock budget exhausted"), "{log}");
+            assert!(!log.contains("agent error"), "{log}");
         }
 
         #[tokio::test]
