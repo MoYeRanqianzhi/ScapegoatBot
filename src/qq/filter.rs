@@ -14,7 +14,7 @@ use regex::Regex;
 
 use crate::config::FilterConfig;
 
-use super::event::{ChatId, QqEvent, QqMessage};
+use super::event::{QqEvent, QqMessage};
 
 /// 过滤结论。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,10 +66,11 @@ impl MessageFilter {
         let (group, actor) = match event {
             QqEvent::Message(message) => return self.check(message, self_id),
             QqEvent::Notice(notice) => (
-                notice.chat.and_then(|chat| match chat {
-                    ChatId::Group(group) => Some(group),
-                    ChatId::Private(_) => None,
-                }),
+                notice
+                    .chat
+                    .as_ref()
+                    .filter(|chat| chat.is_group())
+                    .and_then(|chat| chat.qq_id()),
                 notice.actor,
             ),
             QqEvent::Request(request) => (request.group, request.actor),
@@ -103,7 +104,9 @@ impl MessageFilter {
             return FilterVerdict::Accept;
         }
 
-        if let ChatId::Group(group) = message.chat {
+        if message.chat.is_group()
+            && let Some(group) = message.chat.qq_id()
+        {
             if self.ignore_groups.contains(&group) {
                 return FilterVerdict::Reject {
                     rule: "ignore_groups",
@@ -138,14 +141,15 @@ impl MessageFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::qq::event::{ChatId, Segment, Sender};
+    use crate::chat::ChatId;
+    use crate::qq::event::{Segment, Sender};
     use jiff::Timestamp;
     use serde_json::Value;
 
     fn message(group: u64, user: u64, text: &str) -> QqMessage {
         QqMessage {
             message_id: 1,
-            chat: ChatId::Group(group),
+            chat: ChatId::qq_group(group),
             sender: Sender {
                 qq: Some(user),
                 nickname: "n".to_owned(),
@@ -270,12 +274,12 @@ mod tests {
         // 被忽略的群、被忽略的人：拒收。
         assert!(
             !filter
-                .check_event(&notice(Some(ChatId::Group(1)), Some(5)), 10)
+                .check_event(&notice(Some(ChatId::qq_group(1)), Some(5)), 10)
                 .is_accept()
         );
         assert!(
             !filter
-                .check_event(&notice(Some(ChatId::Group(2)), Some(3)), 10)
+                .check_event(&notice(Some(ChatId::qq_group(2)), Some(3)), 10)
                 .is_accept()
         );
         assert!(
@@ -287,7 +291,7 @@ mod tests {
         // 正则与 require_mention 不作用于没有正文的事件。
         assert!(
             filter
-                .check_event(&notice(Some(ChatId::Group(2)), Some(5)), 10)
+                .check_event(&notice(Some(ChatId::qq_group(2)), Some(5)), 10)
                 .is_accept()
         );
         assert!(filter.check_event(&request(None, Some(5)), 10).is_accept());
@@ -313,7 +317,7 @@ mod tests {
         assert!(filter.check(&mentioned, 10).is_accept());
 
         let mut private = message(1, 2, "hi");
-        private.chat = ChatId::Private(2);
+        private.chat = ChatId::qq_private(2);
         assert!(filter.check(&private, 10).is_accept());
     }
 

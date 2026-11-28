@@ -2,7 +2,7 @@ use super::*;
 
 impl MessageStore {
     /// 发送账本：登记意图（发送前）。
-    pub(crate) fn begin_send(&self, id: &str, chat: ChatId, intent: &str) -> Result<()> {
+    pub(crate) fn begin_send(&self, id: &str, chat: &ChatId, intent: &str) -> Result<()> {
         let now = now_rfc3339();
         let conn = self.db.lock();
         conn.execute(

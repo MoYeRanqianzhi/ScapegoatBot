@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use napcat_link::MessageSegment;
+use scapegoat_bot::chat::ChatId;
 use scapegoat_bot::qq::QqClient;
 use scapegoat_bot::storage::Database;
 use scapegoat_bot::storage::crypto::MasterKey;
@@ -170,7 +171,7 @@ async fn send_paths_use_napcat_actions_and_params() {
 
     let group_id = client
         .send_message(
-            scapegoat_bot::qq::event::ChatId::Group(123),
+            ChatId::qq_group(123),
             vec![MessageSegment::Text {
                 text: "hello".to_owned(),
             }],
@@ -181,7 +182,7 @@ async fn send_paths_use_napcat_actions_and_params() {
 
     let private_id = client
         .send_message(
-            scapegoat_bot::qq::event::ChatId::Private(20000),
+            ChatId::qq_private(20000),
             vec![MessageSegment::Text {
                 text: "hi".to_owned(),
             }],

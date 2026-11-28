@@ -60,7 +60,7 @@ impl Runner {
         message: AgentMessage,
         owner_intent: bool,
     ) -> Result<LoopOutcome> {
-        let chat = ChatId::Private(self.config.owner_qq);
+        let chat = ChatId::qq_private(self.config.owner_qq);
         let turn_lock = Arc::clone(&self.turn_lock);
         let _turn_guard = turn_lock.lock().await;
         self.discard_context_if_flagged().await;
@@ -93,7 +93,7 @@ impl Runner {
         let base = working.len();
         let runtime = RuntimeContext {
             origin_chat: origin.to_owned(),
-            ..self.runtime_context(chat, &sessions)
+            ..self.runtime_context(&chat, &sessions)
         };
         let prompts = vec![AgentMessage::user(runtime.render())];
         let runtime_blocks = prompts.len();
@@ -168,7 +168,7 @@ mod tests {
             "<owner_context source=\"control:7\">\nhi\n</owner_context>"
         );
         assert_eq!(
-            control_envelope("hi", 7, Some(ChatId::Group(123))),
+            control_envelope("hi", 7, Some(ChatId::qq_group(123))),
             "<owner_context source=\"control:7\" scope=\"group:123\">\nhi\n</owner_context>"
         );
     }

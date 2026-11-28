@@ -10,52 +10,11 @@
 //!
 //! 未知事件不丢弃原文：保留 `name` 与 `data`，供审计与扩展。
 
-use std::fmt;
-
 use jiff::{SignedDuration, Timestamp, fmt::temporal::DateTimePrinter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// 会话标识。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
-pub enum ChatId {
-    Group(u64),
-    Private(u64),
-}
-
-impl ChatId {
-    /// 解析 `group:<gid>` / `private:<qq>`。
-    pub fn parse(raw: &str) -> Option<Self> {
-        if let Some(id) = raw.strip_prefix("group:") {
-            return id.parse().ok().filter(|id| *id != 0).map(Self::Group);
-        }
-        if let Some(id) = raw.strip_prefix("private:") {
-            return id.parse().ok().filter(|id| *id != 0).map(Self::Private);
-        }
-        None
-    }
-
-    /// 群号或 QQ 号。
-    pub fn id(self) -> u64 {
-        match self {
-            Self::Group(id) | Self::Private(id) => id,
-        }
-    }
-
-    pub fn is_group(self) -> bool {
-        matches!(self, Self::Group(_))
-    }
-}
-
-impl fmt::Display for ChatId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Group(id) => write!(f, "group:{id}"),
-            Self::Private(id) => write!(f, "private:{id}"),
-        }
-    }
-}
+use crate::chat::ChatId;
 
 /// 发送者。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,13 +281,13 @@ fn parse_message(data: &Value, sent_event: bool) -> Option<QqMessage> {
     };
 
     let chat = match data.get("message_type").and_then(Value::as_str) {
-        Some("group") => ChatId::Group(data.get("group_id").and_then(Value::as_u64)?),
+        Some("group") => ChatId::qq_group(data.get("group_id").and_then(Value::as_u64)?),
         // 临时会话也是 `private`（同时带来源群 `group_id`），按私聊对象归档。
-        Some("private") => ChatId::Private(private_peer?),
+        Some("private") => ChatId::qq_private(private_peer?),
         // `message_sent` 可能没有 message_type；用 group_id 判断。
         _ => match data.get("group_id").and_then(Value::as_u64) {
-            Some(group) if group != 0 => ChatId::Group(group),
-            _ => ChatId::Private(private_peer?),
+            Some(group) if group != 0 => ChatId::qq_group(group),
+            _ => ChatId::qq_private(private_peer?),
         },
     };
 
@@ -461,8 +420,8 @@ fn parse_notice(name: &str, data: &Value) -> QqNotice {
     let actor = data.get("user_id").and_then(Value::as_u64);
     let target = data.get("target_id").and_then(Value::as_u64);
     let chat = group
-        .map(ChatId::Group)
-        .or_else(|| actor.map(ChatId::Private));
+        .map(ChatId::qq_group)
+        .or_else(|| actor.map(ChatId::qq_private));
     QqNotice {
         kind: name.strip_prefix("notice.").unwrap_or(name).to_owned(),
         chat,
@@ -479,7 +438,7 @@ impl QqNotice {
     /// 出现在 `/inbox`，也不会被 agent 看到。原文保留在 `raw`，正文只放
     /// 一个稳定的占位符，避免把原始 JSON 塞进上下文。
     pub fn to_inbox_message(&self) -> Option<QqMessage> {
-        let chat = self.chat?;
+        let chat = self.chat.as_ref()?.clone();
         let subtype = self
             .raw
             .get("sub_type")
@@ -543,8 +502,8 @@ impl QqRequest {
     pub fn to_inbox_message(&self) -> Option<QqMessage> {
         let chat = self
             .group
-            .map(ChatId::Group)
-            .or_else(|| self.actor.map(ChatId::Private))?;
+            .map(ChatId::qq_group)
+            .or_else(|| self.actor.map(ChatId::qq_private))?;
         let summary = format!(
             "[request] {} from {}: {}",
             self.kind,
@@ -576,11 +535,11 @@ pub fn unknown_to_inbox_message(name: &str, data: &Value) -> Option<QqMessage> {
     let chat = data
         .get("group_id")
         .and_then(Value::as_u64)
-        .map(ChatId::Group)
+        .map(ChatId::qq_group)
         .or_else(|| {
             data.get("user_id")
                 .and_then(Value::as_u64)
-                .map(ChatId::Private)
+                .map(ChatId::qq_private)
         })?;
     let summary = format!("[unknown] {name}");
     Some(QqMessage {
@@ -655,7 +614,7 @@ mod tests {
         let QqEvent::Message(message) = event else {
             panic!("expected message");
         };
-        assert_eq!(message.chat, ChatId::Group(123));
+        assert_eq!(message.chat, ChatId::qq_group(123));
         assert_eq!(message.sender.qq, Some(456));
         assert_eq!(message.sender.display_name(), "小A");
         assert_eq!(message.message_id, 789);
@@ -769,7 +728,7 @@ mod tests {
         let QqEvent::Message(message) = normalize("message.private.friend", &data) else {
             panic!("expected message");
         };
-        assert_eq!(message.chat, ChatId::Private(456));
+        assert_eq!(message.chat, ChatId::qq_private(456));
     }
 
     /// NapCat 对自己发出的私聊：`user_id` 是本账号，对方在 `target_id`。
@@ -790,7 +749,7 @@ mod tests {
         let QqEvent::Message(message) = normalize("message_sent.private.friend", &data) else {
             panic!("expected message");
         };
-        assert_eq!(message.chat, ChatId::Private(456));
+        assert_eq!(message.chat, ChatId::qq_private(456));
         assert!(message.is_self);
         assert_eq!(message.sender.qq, None);
     }
@@ -810,7 +769,7 @@ mod tests {
         let QqEvent::Message(message) = normalize("message_sent.private.friend", &data) else {
             panic!("expected message");
         };
-        assert_eq!(message.chat, ChatId::Private(10000));
+        assert_eq!(message.chat, ChatId::qq_private(10000));
         assert!(message.is_self);
     }
 
@@ -850,9 +809,9 @@ mod tests {
                 "{raw:?}"
             );
         }
-        assert_eq!(ChatId::Group(0).to_string(), "group:0");
-        assert_eq!(format!("{:?}", ChatId::Group(42)), "Group(42)");
-        assert_eq!(format!("{:?}", ChatId::Private(7)), "Private(7)");
+        assert_eq!(ChatId::qq_group(0).to_string(), "group:0");
+        assert_eq!(format!("{:?}", ChatId::qq_group(42)), "Group(42)");
+        assert_eq!(format!("{:?}", ChatId::qq_private(7)), "Private(7)");
     }
 
     #[test]
@@ -871,15 +830,19 @@ mod tests {
             }
         }
 
-        let mut chats = [ChatId::Private(1), ChatId::Group(10), ChatId::Group(9)];
+        let mut chats = [
+            ChatId::qq_private(1),
+            ChatId::qq_group(10),
+            ChatId::qq_group(9),
+        ];
         chats.sort();
         assert_eq!(
             chats.map(|chat| chat.to_string()),
             ["group:9", "group:10", "private:1"]
         );
         for (chat, tag, id) in [
-            (ChatId::Group(42), 0isize, 42u64),
-            (ChatId::Private(7), 1, 7),
+            (ChatId::qq_group(42), 0isize, 42u64),
+            (ChatId::qq_private(7), 1, 7),
         ] {
             let mut input = HashBytes::default();
             chat.hash(&mut input);
@@ -893,10 +856,10 @@ mod tests {
     #[test]
     fn qq_chat_json_is_byte_stable() {
         for (chat, json) in [
-            (ChatId::Group(42), r#"{"kind":"group","id":42}"#),
-            (ChatId::Private(7), r#"{"kind":"private","id":7}"#),
-            (ChatId::Group(0), r#"{"kind":"group","id":0}"#),
-            (ChatId::Private(0), r#"{"kind":"private","id":0}"#),
+            (ChatId::qq_group(42), r#"{"kind":"group","id":42}"#),
+            (ChatId::qq_private(7), r#"{"kind":"private","id":7}"#),
+            (ChatId::qq_group(0), r#"{"kind":"group","id":0}"#),
+            (ChatId::qq_private(0), r#"{"kind":"private","id":0}"#),
         ] {
             assert_eq!(serde_json::to_string(&chat).unwrap(), json);
             assert_eq!(serde_json::from_str::<ChatId>(json).unwrap(), chat);
@@ -910,11 +873,11 @@ mod tests {
             r#""time":"1970-01-01T00:00:00Z","segments":[{"type":"text","text":"hi"}],"reply_to":null,"is_self":false,"raw":null}"#,
         );
         let message: QqMessage = serde_json::from_str(message_json).unwrap();
-        assert_eq!(message.chat, ChatId::Group(42));
+        assert_eq!(message.chat, ChatId::qq_group(42));
         assert_eq!(serde_json::to_string(&message).unwrap(), message_json);
         let notice_json = r#"{"kind":"poke","chat":{"kind":"private","id":7},"actor":7,"target":null,"raw":null}"#;
         let notice: QqNotice = serde_json::from_str(notice_json).unwrap();
-        assert_eq!(notice.chat, Some(ChatId::Private(7)));
+        assert_eq!(notice.chat, Some(ChatId::qq_private(7)));
         assert_eq!(serde_json::to_string(&notice).unwrap(), notice_json);
 
         for (event, json) in [
@@ -944,7 +907,7 @@ mod tests {
         match normalize("notice.group_recall", &notice) {
             QqEvent::Notice(notice) => {
                 assert_eq!(notice.kind, "group_recall");
-                assert_eq!(notice.chat, Some(ChatId::Group(123)));
+                assert_eq!(notice.chat, Some(ChatId::qq_group(123)));
                 assert_eq!(notice.target, Some(789));
             }
             other => panic!("unexpected {other:?}"),
@@ -1005,7 +968,7 @@ mod tests {
         let message = notice
             .to_inbox_message()
             .expect("notice should map to inbox");
-        assert_eq!(message.chat, ChatId::Group(123));
+        assert_eq!(message.chat, ChatId::qq_group(123));
         assert_eq!(message.sender.qq, Some(456));
         assert!(message.plain_text().starts_with("[poke] 456 -> 10000"));
         assert!(message.plain_text().contains("\"sub_type\":\"poke\""));
@@ -1028,7 +991,7 @@ mod tests {
         let message = notice
             .to_inbox_message()
             .expect("notice should map to inbox");
-        assert_eq!(message.chat, ChatId::Private(456));
+        assert_eq!(message.chat, ChatId::qq_private(456));
         assert!(message.plain_text().starts_with("[recall] message_id=789"));
     }
 
@@ -1044,7 +1007,7 @@ mod tests {
             }),
         );
         let message = request.to_inbox_message().expect("request should map");
-        assert_eq!(message.chat, ChatId::Group(123));
+        assert_eq!(message.chat, ChatId::qq_group(123));
         assert!(
             message
                 .plain_text()
@@ -1057,7 +1020,7 @@ mod tests {
             &json!({"group_id": 123, "x": {"nested": true}}),
         )
         .expect("unknown with chat should map");
-        assert_eq!(unknown.chat, ChatId::Group(123));
+        assert_eq!(unknown.chat, ChatId::qq_group(123));
         assert!(unknown.plain_text().contains("custom.event"));
         assert!(unknown.plain_text().contains("\"nested\":true"));
     }

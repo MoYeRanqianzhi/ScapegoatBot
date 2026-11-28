@@ -30,6 +30,7 @@ use crate::adapters::AdapterManager;
 use crate::agent::StopReason;
 use crate::agent::queue::ChatQueue;
 use crate::agent::runner::{Runner, RuntimeOps};
+use crate::chat::{ChannelName, ChatId};
 use crate::config::{AuthFile, LoadedConfig, ModelsFile, SbotConfig};
 use crate::ipc::{self, AiAction, Handler, Request, RequestBody, Response};
 use crate::mcp::McpManager;
@@ -739,25 +740,28 @@ impl Runtime {
             return Err(("bad_request", "message must not be empty".to_owned()));
         }
         // `--scope` 在落库与启动回合之前校验，写错了直接拒绝，不会悄悄忽略。
-        let scope = match scope
+        let scope = scope
             .as_deref()
             .map(str::trim)
-            .filter(|raw| !raw.is_empty())
-        {
-            None => None,
-            Some(_) if !self.config().config.napcat.enabled => {
-                return Err((
-                    "bad_request",
-                    "--scope needs [napcat].enabled = true".to_owned(),
-                ));
-            }
-            Some(raw) => Some(crate::qq::event::ChatId::parse(raw).ok_or_else(|| {
-                (
-                    "bad_request",
-                    format!("scope {raw:?} must be \"group:<gid>\" or \"private:<qq>\""),
-                )
-            })?),
-        };
+            .filter(|raw| !raw.is_empty());
+        if scope.is_some() && !self.config().config.napcat.enabled {
+            return Err((
+                "bad_request",
+                "--scope needs [napcat].enabled = true".to_owned(),
+            ));
+        }
+        let scope = scope
+            .map(|raw| {
+                let chat = ChatId::parse(raw).ok_or_else(|| {
+                    format!(r#"scope {raw:?} must be "group:<gid>" or "private:<qq>""#)
+                })?;
+                if chat.channel() != &ChannelName::QQ {
+                    return Err(format!("unknown channel {:?}", chat.channel().as_str()));
+                }
+                Ok(chat)
+            })
+            .transpose()
+            .map_err(|error| ("bad_request", error))?;
         // 跑不了就直接拒绝，什么都不存：存下来的输入不会在之后补跑，而“已接受”
         // 应当意味着它会被执行。
         let agent = self
@@ -778,6 +782,11 @@ impl Runtime {
             .db
             .insert_control_input(&sealed, "cli")
             .map_err(|error| ("internal", format!("cannot store input: {error}")))?;
+        let mut accepted = json!({
+            "accepted": true,
+            "control_id": control_id,
+            "scope": scope.as_ref().map(|chat| chat.to_string()),
+        });
         let runner = Arc::clone(&agent.runner);
         // 输入已落库；等待方被取消时只会丢掉 JoinHandle，不会取消回合及其写入和日志。
         let turn = tokio::spawn(async move {
@@ -791,11 +800,6 @@ impl Runtime {
                 Err(error) => warn!(%error, "control turn failed"),
             }
             result
-        });
-        let mut accepted = json!({
-            "accepted": true,
-            "control_id": control_id,
-            "scope": scope.map(|chat| chat.to_string()),
         });
         if wait {
             let outcome = turn
@@ -1266,6 +1270,23 @@ mod tests {
 
         fn text_turn(text: &str, reason: StopReason) -> Vec<ProviderEvent> {
             vec![ProviderEvent::TextDelta(text.to_owned()), stop(reason)]
+        }
+
+        #[tokio::test]
+        async fn chat_scope_rejects_an_unknown_channel() {
+            let dir = tempfile::tempdir().unwrap();
+            let (runtime, _log, _subscriber) = runtime(dir.path(), Vec::new(), None).await;
+            let response = runtime
+                .handle(Request::new(RequestBody::Chat {
+                    message: "test input".to_owned(),
+                    scope: Some("x/group:1".to_owned()),
+                    wait: false,
+                }))
+                .await;
+            assert!(!response.ok);
+            let error = response.error.unwrap();
+            assert_eq!(error.code, "bad_request");
+            assert_eq!(error.message, r#"unknown channel "x""#);
         }
 
         #[tokio::test]

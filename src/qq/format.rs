@@ -94,13 +94,14 @@ pub fn to_segments(reply_to: Option<i64>, text: &str) -> Vec<MessageSegment> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::qq::event::{ChatId, Segment, Sender};
+    use crate::chat::ChatId;
+    use crate::qq::event::{Segment, Sender};
     use jiff::civil::date;
 
     fn message() -> QqMessage {
         QqMessage {
             message_id: 55555,
-            chat: ChatId::Group(123),
+            chat: ChatId::qq_group(123),
             sender: Sender {
                 qq: Some(10001),
                 nickname: "nickname".to_owned(),

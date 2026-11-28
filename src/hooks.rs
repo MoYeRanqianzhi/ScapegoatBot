@@ -13,23 +13,23 @@ use regex::Regex;
 use serde_json::Value;
 use tracing::{info, warn};
 
+use crate::chat::ChatId;
 use crate::config::{EventHookConfig, HookAction, HookEvent};
-use crate::qq::event::ChatId;
 
 /// `inject_context` 从 `path` 读取的文本上限（字符）。
 const MAX_INJECT_CHARS: usize = 8_000;
 
 /// hook 的 `match` 是否命中这个事件；`chat` 为 `None` 的事件（会话开始、压缩等）
 /// 不满足任何 chat 条件。
-fn matches(hook: &EventHookConfig, chat: Option<ChatId>) -> bool {
+fn matches(hook: &EventHookConfig, chat: Option<&ChatId>) -> bool {
     let spec = &hook.match_;
     if let Some(group) = spec.group_id
-        && !matches!(chat, Some(ChatId::Group(id)) if id == group)
+        && !chat.is_some_and(|chat| chat.is_group() && chat.qq_id() == Some(group))
     {
         return false;
     }
     if let Some(user) = spec.user_id
-        && !matches!(chat, Some(ChatId::Private(id)) if id == user)
+        && !chat.is_some_and(|chat| !chat.is_group() && chat.qq_id() == Some(user))
     {
         return false;
     }
@@ -47,11 +47,11 @@ fn matches(hook: &EventHookConfig, chat: Option<ChatId>) -> bool {
 }
 
 /// 这个事件上启用、且 `match` 命中的 hook。
-fn selected(
-    hooks: &[EventHookConfig],
+fn selected<'a>(
+    hooks: &'a [EventHookConfig],
     event: HookEvent,
-    chat: Option<ChatId>,
-) -> impl Iterator<Item = &EventHookConfig> {
+    chat: Option<&'a ChatId>,
+) -> impl Iterator<Item = &'a EventHookConfig> {
     hooks
         .iter()
         .filter(move |hook| hook.enabled && hook.event == event && matches(hook, chat))
@@ -64,7 +64,7 @@ fn selected(
 /// `block` / `log` 照常生效。
 pub fn before_send(
     hooks: &[EventHookConfig],
-    chat: ChatId,
+    chat: &ChatId,
     text_field: Option<&str>,
     params: &mut Value,
 ) -> Result<(), String> {
@@ -161,7 +161,7 @@ mod tests {
         });
         before_send(
             &[hook(HookAction::Rewrite, "secret", "[redacted]")],
-            ChatId::Group(1),
+            &ChatId::qq_group(1),
             Some("message"),
             &mut params,
         )
@@ -179,7 +179,7 @@ mod tests {
         let mut params = json!({"group_id": 1, "message": "hello"});
         let error = before_send(
             &[hook(HookAction::Block, "", "")],
-            ChatId::Group(1),
+            &ChatId::qq_group(1),
             Some("message"),
             &mut params,
         )
@@ -200,7 +200,7 @@ mod tests {
         let outcome = fire(
             std::slice::from_ref(&block),
             HookEvent::MessageReceived,
-            Some(ChatId::Group(1)),
+            Some(&ChatId::qq_group(1)),
         );
         assert_eq!(outcome.blocked.as_deref(), Some("nope"));
         // 别的群、没有 chat 的事件都不命中带 group_id 的 hook。
@@ -208,7 +208,7 @@ mod tests {
             fire(
                 std::slice::from_ref(&block),
                 HookEvent::MessageReceived,
-                Some(ChatId::Group(2))
+                Some(&ChatId::qq_group(2))
             )
             .blocked
             .is_none()
@@ -259,7 +259,7 @@ mod tests {
         let got = injected(
             &hooks,
             HookEvent::MessageReceived,
-            Some(ChatId::Group(1)),
+            Some(&ChatId::qq_group(1)),
             &vfs,
         );
         assert_eq!(got, vec!["inline rule", "from the file"]);
@@ -274,14 +274,20 @@ mod tests {
         filtered.match_.group_id = Some(1);
         before_send(
             &[filtered.clone()],
-            ChatId::Group(2),
+            &ChatId::qq_group(2),
             Some("message"),
             &mut params,
         )
         .unwrap();
         filtered.match_.group_id = None;
         filtered.match_.message_type = Some("private".to_owned());
-        before_send(&[filtered], ChatId::Group(2), Some("message"), &mut params).unwrap();
+        before_send(
+            &[filtered],
+            &ChatId::qq_group(2),
+            Some("message"),
+            &mut params,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -289,15 +295,15 @@ mod tests {
         // 群公告的正文在 `content`；上传文件没有正文，rewrite 不动文件名，block 仍生效。
         let redact = [hook(HookAction::Rewrite, "secret", "[redacted]")];
         let mut notice = json!({"group_id": 1, "content": "a secret plan"});
-        before_send(&redact, ChatId::Group(1), Some("content"), &mut notice).unwrap();
+        before_send(&redact, &ChatId::qq_group(1), Some("content"), &mut notice).unwrap();
         assert_eq!(notice["content"], "a [redacted] plan");
 
         let mut upload = json!({"group_id": 1, "file": "/data/x", "name": "secret.txt"});
-        before_send(&redact, ChatId::Group(1), None, &mut upload).unwrap();
+        before_send(&redact, &ChatId::qq_group(1), None, &mut upload).unwrap();
         assert_eq!(upload["name"], "secret.txt");
         let blocked = before_send(
             &[hook(HookAction::Block, "", "")],
-            ChatId::Group(1),
+            &ChatId::qq_group(1),
             None,
             &mut upload,
         );
@@ -318,7 +324,7 @@ pub struct HookOutcome {
 ///
 /// `inject_context` 不在这里处理（见 [`injected`]），`rewrite` 只属于 [`before_send`]。
 /// 没写 `notify_channel` 的 `notify` 只记日志（设计 §7.5：私聊必须显式开启）。
-pub fn fire(hooks: &[EventHookConfig], event: HookEvent, chat: Option<ChatId>) -> HookOutcome {
+pub fn fire(hooks: &[EventHookConfig], event: HookEvent, chat: Option<&ChatId>) -> HookOutcome {
     let mut outcome = HookOutcome::default();
     for hook in selected(hooks, event, chat) {
         match hook.action {
@@ -351,7 +357,7 @@ pub fn fire(hooks: &[EventHookConfig], event: HookEvent, chat: Option<ChatId>) -
 pub fn injected(
     hooks: &[EventHookConfig],
     event: HookEvent,
-    chat: Option<ChatId>,
+    chat: Option<&ChatId>,
     vfs: &crate::vfs::sqlite::VfsStore,
 ) -> Vec<String> {
     let mut out = Vec::new();

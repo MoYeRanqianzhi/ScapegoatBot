@@ -28,7 +28,7 @@ pub(super) fn batch_owner_intent(owner_qq: u64, messages: &[QqMessage]) -> bool 
 /// 这里与回合开始时的触发批次过同一个 `message_received` hook：被 `block` 的消息从哪条路
 /// 进来都不进上下文。（`inject_context` 只按 chat 匹配，回合开始时已经注入过了。）
 pub(super) struct SteeredInbound<'a> {
-    chat: ChatId,
+    chat: &'a ChatId,
     owner_qq: u64,
     hooks: &'a [crate::config::EventHookConfig],
     evidence: TurnEvidence,
@@ -37,7 +37,7 @@ pub(super) struct SteeredInbound<'a> {
 
 impl<'a> SteeredInbound<'a> {
     pub(super) fn new(
-        chat: ChatId,
+        chat: &'a ChatId,
         owner_qq: u64,
         hooks: &'a [crate::config::EventHookConfig],
         evidence: TurnEvidence,
@@ -80,7 +80,7 @@ impl crate::agent::agent_loop::SteeringSource for SteeredInbound<'_> {
 impl Runner {
     /// 触发批次的运行时证据：owner intent 见 [`batch_owner_intent`]，
     /// 批次内容记为本 chat 的上下文来源。
-    pub(super) fn evidence_for_batch(&self, chat: ChatId, messages: &[QqMessage]) -> TurnEvidence {
+    pub(super) fn evidence_for_batch(&self, chat: &ChatId, messages: &[QqMessage]) -> TurnEvidence {
         let owner_intent = batch_owner_intent(self.config.owner_qq, messages);
         let evidence = TurnEvidence::new(owner_intent, chat.to_string());
         for message in messages {
@@ -92,7 +92,7 @@ impl Runner {
     /// “上次回复以来的群消息”：提供上下文，但不触发回合。
     pub(super) fn pending_history(
         &self,
-        chat: ChatId,
+        chat: &ChatId,
         first_batch_id: Option<i64>,
     ) -> Option<String> {
         let recent = self
@@ -134,7 +134,7 @@ mod tests {
     fn from(qq: u64, is_self: bool) -> QqMessage {
         QqMessage {
             message_id: 1,
-            chat: ChatId::Group(1),
+            chat: ChatId::qq_group(1),
             sender: Sender {
                 qq: Some(qq),
                 nickname: format!("u{qq}"),
@@ -176,7 +176,8 @@ mod tests {
         // 工具调用拿到的是克隆：撤销必须对它可见。
         let tool_view = evidence.clone();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut inbound = SteeredInbound::new(ChatId::Group(1), OWNER, &[], evidence, &mut rx);
+        let chat = ChatId::qq_group(1);
+        let mut inbound = SteeredInbound::new(&chat, OWNER, &[], evidence, &mut rx);
 
         tx.send(from(OWNER, false)).unwrap();
         let rendered = inbound
@@ -224,7 +225,8 @@ mod tests {
         let evidence = TurnEvidence::owner("group:1");
         let tool_view = evidence.clone();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut inbound = SteeredInbound::new(ChatId::Group(1), OWNER, &hooks, evidence, &mut rx);
+        let chat = ChatId::qq_group(1);
+        let mut inbound = SteeredInbound::new(&chat, OWNER, &hooks, evidence, &mut rx);
         tx.send(from(20002, false)).unwrap();
         tx.send(from(20003, false)).unwrap();
         assert!(inbound.try_next().is_none());
@@ -235,7 +237,8 @@ mod tests {
         let hooks = [block(2)];
         let evidence = TurnEvidence::owner("group:1");
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut inbound = SteeredInbound::new(ChatId::Group(1), OWNER, &hooks, evidence, &mut rx);
+        let chat = ChatId::qq_group(1);
+        let mut inbound = SteeredInbound::new(&chat, OWNER, &hooks, evidence, &mut rx);
         tx.send(from(20002, false)).unwrap();
         assert!(inbound.try_next().is_some());
     }

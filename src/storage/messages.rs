@@ -31,8 +31,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::warn;
 
+use crate::chat::ChatId;
 use crate::config::EncryptionMode;
-use crate::qq::event::{ChatId, QqMessage};
+use crate::qq::event::QqMessage;
 use crate::storage::crypto::MasterKey;
 use crate::storage::envelope;
 use crate::storage::{Database, file_id_timestamp, format_rfc3339, now_rfc3339, unix_seconds};
@@ -201,10 +202,10 @@ impl MessageStore {
         }
         drop(conn);
 
+        let (scope, peer) = scope_peer(&message.chat)?;
         // 超配额时先清理最旧的完整月份，再写入。
         self.make_room()?;
 
-        let (scope, peer) = scope_peer(message.chat);
         let local = message.time.to_zoned_datetime(TimeZone::system());
         let month = local.strftime("%Y-%m").to_string();
         let day_number = local.strftime("%d").to_string();
@@ -347,7 +348,7 @@ impl MessageStore {
     }
 
     /// 按 chat + message_id 读取消息。
-    pub(crate) fn load(&self, chat: ChatId, message_id: i64) -> Result<Option<QqMessage>> {
+    pub(crate) fn load(&self, chat: &ChatId, message_id: i64) -> Result<Option<QqMessage>> {
         let row: Option<(String, i64)> = {
             let conn = self.db.lock();
             conn.query_row(
@@ -368,7 +369,7 @@ impl MessageStore {
     }
 
     /// 某天某 chat 的全部消息（按时间升序）。
-    pub(crate) fn messages_for_day(&self, chat: ChatId, day: &str) -> Result<Vec<QqMessage>> {
+    pub(crate) fn messages_for_day(&self, chat: &ChatId, day: &str) -> Result<Vec<QqMessage>> {
         self.load_indexed(
             "SELECT file_path, line_no, message_id FROM messages
              WHERE chat = ?1 AND day = ?2 ORDER BY ts ASC",
@@ -377,7 +378,7 @@ impl MessageStore {
     }
 
     /// 最近 N 条（按时间升序返回）。
-    pub(crate) fn recent(&self, chat: ChatId, limit: u32) -> Result<Vec<QqMessage>> {
+    pub(crate) fn recent(&self, chat: &ChatId, limit: u32) -> Result<Vec<QqMessage>> {
         let mut messages = self.load_indexed(
             "SELECT file_path, line_no, message_id FROM messages
              WHERE chat = ?1 ORDER BY ts DESC LIMIT ?2",
@@ -388,7 +389,7 @@ impl MessageStore {
     }
 
     /// 全部未读（可按 chat 过滤），按时间升序。
-    pub(crate) fn unread(&self, chat: Option<ChatId>) -> Result<Vec<QqMessage>> {
+    pub(crate) fn unread(&self, chat: Option<&ChatId>) -> Result<Vec<QqMessage>> {
         match chat {
             Some(chat) => self.load_indexed(
                 "SELECT m.file_path, m.line_no, m.message_id FROM messages m
@@ -426,7 +427,7 @@ impl MessageStore {
     }
 
     /// 查询某条消息的收件箱状态。
-    pub(crate) fn state(&self, chat: ChatId, message_id: i64) -> Result<Option<InboxState>> {
+    pub(crate) fn state(&self, chat: &ChatId, message_id: i64) -> Result<Option<InboxState>> {
         let conn = self.db.lock();
         let raw: Option<String> = conn
             .query_row(
@@ -443,7 +444,7 @@ impl MessageStore {
     /// 本账号发出的消息入库时就是已读。没有状态记录的消息不出现在结果里。
     pub(crate) fn states_for_day(
         &self,
-        chat: ChatId,
+        chat: &ChatId,
         day: &str,
     ) -> Result<std::collections::HashMap<i64, InboxState>> {
         let conn = self.db.lock();
@@ -465,7 +466,12 @@ impl MessageStore {
     }
 
     /// 设置状态；`dismissed` 不会被后续 `read` 覆盖。
-    pub(crate) fn set_state(&self, chat: ChatId, message_id: i64, state: InboxState) -> Result<()> {
+    pub(crate) fn set_state(
+        &self,
+        chat: &ChatId,
+        message_id: i64,
+        state: InboxState,
+    ) -> Result<()> {
         let conn = self.db.lock();
         conn.execute(
             "INSERT INTO inbox_state (chat, message_id, state, updated_at)
@@ -487,7 +493,7 @@ impl MessageStore {
     }
 
     /// 批量标记已读；“内容进入上下文就算读过”。
-    pub(crate) fn mark_read(&self, chat: ChatId, ids: &[i64]) -> Result<usize> {
+    pub(crate) fn mark_read(&self, chat: &ChatId, ids: &[i64]) -> Result<usize> {
         let mut marked = 0;
         for id in ids {
             if self.state(chat, *id)? == Some(InboxState::Unread) {
@@ -499,7 +505,7 @@ impl MessageStore {
     }
 
     /// 批量忽略；返回实际忽略的条数。
-    pub(crate) fn dismiss(&self, chat: ChatId, ids: &[i64]) -> Result<usize> {
+    pub(crate) fn dismiss(&self, chat: &ChatId, ids: &[i64]) -> Result<usize> {
         let mut count = 0;
         for id in ids {
             self.set_state(chat, *id, InboxState::Dismissed)?;
@@ -509,7 +515,7 @@ impl MessageStore {
     }
 
     /// 更新断线游标。
-    pub(crate) fn set_cursor(&self, chat: ChatId, message_id: i64, ts: &str) -> Result<()> {
+    pub(crate) fn set_cursor(&self, chat: &ChatId, message_id: i64, ts: &str) -> Result<()> {
         let conn = self.db.lock();
         conn.execute(
             "INSERT INTO chat_cursors (chat, last_message_id, last_ts, updated_at)
@@ -537,8 +543,8 @@ impl MessageStore {
     }
 
     /// 某 chat 有数据的月份（升序）。
-    pub(crate) fn months(&self, chat: ChatId) -> Result<Vec<String>> {
-        let (scope, peer) = scope_peer(chat);
+    pub(crate) fn months(&self, chat: &ChatId) -> Result<Vec<String>> {
+        let (scope, peer) = scope_peer(chat)?;
         let conn = self.db.lock();
         let mut statement = conn.prepare(
             "SELECT DISTINCT month FROM message_files
@@ -550,8 +556,8 @@ impl MessageStore {
     }
 
     /// 某 chat 某月有数据的日子（`DD`，升序）。
-    pub(crate) fn days(&self, chat: ChatId, month: &str) -> Result<Vec<String>> {
-        let (scope, peer) = scope_peer(chat);
+    pub(crate) fn days(&self, chat: &ChatId, month: &str) -> Result<Vec<String>> {
+        let (scope, peer) = scope_peer(chat)?;
         let conn = self.db.lock();
         let mut statement = conn.prepare(
             "SELECT DISTINCT day FROM message_files
@@ -576,12 +582,13 @@ impl MessageStore {
     }
 }
 
-/// 路径中的 scope 与 peer（与设计 §8.2 的目录一致）。
-fn scope_peer(chat: ChatId) -> (&'static str, u64) {
-    match chat {
-        ChatId::Group(id) => ("groups", id),
-        ChatId::Private(id) => ("private", id),
-    }
+/// QQ 归档路径中的 scope 与 peer；不能把别的渠道的数字 id 当成 QQ 号写入旧目录。
+fn scope_peer(chat: &ChatId) -> Result<(&'static str, u64)> {
+    let peer = chat
+        .qq_id()
+        .with_context(|| format!("{chat} is not a QQ chat"))?;
+    let scope = if chat.is_group() { "groups" } else { "private" };
+    Ok((scope, peer))
 }
 
 /// 读取文件头里的 `file_id`。
@@ -663,10 +670,10 @@ mod tests {
         (store, dir)
     }
 
-    fn message(chat: ChatId, id: i64, text: &str) -> QqMessage {
+    fn message(chat: &ChatId, id: i64, text: &str) -> QqMessage {
         QqMessage {
             message_id: id,
-            chat,
+            chat: chat.clone(),
             sender: Sender {
                 qq: Some(10001),
                 nickname: "Alice".to_owned(),
@@ -722,21 +729,21 @@ mod tests {
         let (store, dir) = store();
         for (chat, chat_text, relative, header_fields, aad_prefix) in [
             (
-                ChatId::Group(42),
+                ChatId::qq_group(42),
                 "group:42",
                 "messages/groups/42/2026-10/29.jsonl",
                 r#""peer_id":42,"scope":"groups""#,
                 "message:groups:42:1:",
             ),
             (
-                ChatId::Private(7),
+                ChatId::qq_private(7),
                 "private:7",
                 "messages/private/7/2026-10/29.jsonl",
                 r#""peer_id":7,"scope":"private""#,
                 "message:private:7:1:",
             ),
         ] {
-            let message = message(chat, 1, "legacy archive");
+            let message = message(&chat, 1, "legacy archive");
             assert!(store.append(&message).unwrap());
 
             let file = std::fs::read_to_string(dir.path().join(relative)).unwrap();
@@ -778,15 +785,15 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(indexed, (chat_text.to_owned(), 1));
-            assert_eq!(store.load(chat, 1).unwrap(), Some(message));
+            assert_eq!(store.load(&chat, 1).unwrap(), Some(message));
         }
     }
 
     #[test]
     fn qq_zero_chat_is_still_archived() {
         let (store, dir) = plaintext_archive();
-        let chat = ChatId::Group(0);
-        let message = message(chat, 1, "zero group");
+        let chat = ChatId::qq_group(0);
+        let message = message(&chat, 1, "zero group");
         assert!(store.append(&message).unwrap());
         assert!(
             dir.path()
@@ -799,7 +806,7 @@ mod tests {
             .query_row("SELECT chat FROM messages", [], |row| row.get(0))
             .unwrap();
         assert_eq!(key, "group:0");
-        assert_eq!(store.load(chat, 1).unwrap(), Some(message));
+        assert_eq!(store.load(&chat, 1).unwrap(), Some(message));
     }
 
     #[test]
@@ -817,7 +824,7 @@ mod tests {
             .write_all(format!("{OLD_MESSAGE_LINE}\n").as_bytes())
             .unwrap();
         assert_eq!(store.rebuild_index().unwrap(), 1);
-        let message = store.load(ChatId::Group(42), 1).unwrap().unwrap();
+        let message = store.load(&ChatId::qq_group(42), 1).unwrap().unwrap();
         assert_eq!(message.plain_text(), "hello archive");
         assert_eq!(
             serde_json::to_value(&message).unwrap()["time"],
@@ -835,9 +842,9 @@ mod tests {
     #[test]
     fn unusable_time_in_archive_skips_only_its_line() {
         let (store, dir) = plaintext_archive();
-        let chat = ChatId::Group(42);
+        let chat = ChatId::qq_group(42);
         for id in 1..=3 {
-            store.append(&message(chat, id, "readable")).unwrap();
+            store.append(&message(&chat, id, "readable")).unwrap();
         }
         let path = dir.path().join("messages/groups/42/2026-10/29.jsonl");
         let text = std::fs::read_to_string(&path).unwrap();
@@ -857,7 +864,7 @@ mod tests {
                     .map(|m| m.message_id)
                     .collect::<Vec<_>>()
             };
-            let mut loaded = ids(store.recent(chat, 10).unwrap());
+            let mut loaded = ids(store.recent(&chat, 10).unwrap());
             loaded.sort_unstable();
             assert_eq!(loaded, [1, 3]);
             {
@@ -866,7 +873,7 @@ mod tests {
                 conn.execute("DELETE FROM inbox_state", []).unwrap();
             }
             assert_eq!(store.rebuild_index().unwrap(), 2);
-            let mut loaded = ids(store.recent(chat, 10).unwrap());
+            let mut loaded = ids(store.recent(&chat, 10).unwrap());
             loaded.sort_unstable();
             assert_eq!(loaded, [1, 3]);
         });
@@ -875,11 +882,11 @@ mod tests {
     #[test]
     fn append_deduplicates_and_roundtrips() {
         let (store, dir) = store();
-        let chat = ChatId::Group(123);
-        assert!(store.append(&message(chat, 1, "hello")).unwrap());
-        assert!(!store.append(&message(chat, 1, "hello")).unwrap());
+        let chat = ChatId::qq_group(123);
+        assert!(store.append(&message(&chat, 1, "hello")).unwrap());
+        assert!(!store.append(&message(&chat, 1, "hello")).unwrap());
 
-        let loaded = store.load(chat, 1).unwrap().unwrap();
+        let loaded = store.load(&chat, 1).unwrap().unwrap();
         assert_eq!(loaded.plain_text(), "hello");
 
         // 文件存在、头行明文、正文不可见。
@@ -895,13 +902,13 @@ mod tests {
     #[test]
     fn recent_and_day_views_are_ordered() {
         let (store, _dir) = store();
-        let chat = ChatId::Private(42);
+        let chat = ChatId::qq_private(42);
         for id in 1..=3 {
-            let mut message = message(chat, id, &format!("m{id}"));
+            let mut message = message(&chat, id, &format!("m{id}"));
             message.time = format!("2026-10-29T20:{id:02}:00Z").parse().unwrap();
             store.append(&message).unwrap();
         }
-        let recent = store.recent(chat, 2).unwrap();
+        let recent = store.recent(&chat, 2).unwrap();
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].plain_text(), "m2");
         assert_eq!(recent[1].plain_text(), "m3");
@@ -912,41 +919,41 @@ mod tests {
             .to_zoned_datetime(TimeZone::system())
             .strftime("%Y-%m-%d")
             .to_string();
-        let day = store.messages_for_day(chat, &local_day).unwrap();
+        let day = store.messages_for_day(&chat, &local_day).unwrap();
         assert_eq!(day.len(), 3);
     }
 
     #[test]
     fn unread_mark_read_and_dismiss() {
         let (store, _dir) = store();
-        let chat = ChatId::Group(123);
-        store.append(&message(chat, 1, "a")).unwrap();
-        store.append(&message(chat, 2, "b")).unwrap();
-        assert_eq!(store.unread_counts().unwrap(), vec![(chat, 2)]);
+        let chat = ChatId::qq_group(123);
+        store.append(&message(&chat, 1, "a")).unwrap();
+        store.append(&message(&chat, 2, "b")).unwrap();
+        assert_eq!(store.unread_counts().unwrap(), vec![(chat.clone(), 2)]);
         assert_eq!(store.unread(None).unwrap().len(), 2);
 
-        assert_eq!(store.mark_read(chat, &[1]).unwrap(), 1);
-        assert_eq!(store.state(chat, 1).unwrap(), Some(InboxState::Read));
-        assert_eq!(store.unread_counts().unwrap(), vec![(chat, 1)]);
+        assert_eq!(store.mark_read(&chat, &[1]).unwrap(), 1);
+        assert_eq!(store.state(&chat, 1).unwrap(), Some(InboxState::Read));
+        assert_eq!(store.unread_counts().unwrap(), vec![(chat.clone(), 1)]);
 
-        store.dismiss(chat, &[2]).unwrap();
-        assert_eq!(store.state(chat, 2).unwrap(), Some(InboxState::Dismissed));
+        store.dismiss(&chat, &[2]).unwrap();
+        assert_eq!(store.state(&chat, 2).unwrap(), Some(InboxState::Dismissed));
         // dismissed 不会被 read 覆盖。
-        store.set_state(chat, 2, InboxState::Read).unwrap();
-        assert_eq!(store.state(chat, 2).unwrap(), Some(InboxState::Dismissed));
+        store.set_state(&chat, 2, InboxState::Read).unwrap();
+        assert_eq!(store.state(&chat, 2).unwrap(), Some(InboxState::Dismissed));
         assert!(store.unread_counts().unwrap().is_empty());
     }
 
     #[test]
     fn self_messages_never_enter_inbox() {
         let (store, _dir) = store();
-        let mut message = message(ChatId::Group(123), 9, "self");
+        let mut message = message(&ChatId::qq_group(123), 9, "self");
         message.is_self = true;
         message.sender.qq = None;
         store.append(&message).unwrap();
         assert!(store.unread_counts().unwrap().is_empty());
         assert_eq!(
-            store.state(ChatId::Group(123), 9).unwrap(),
+            store.state(&ChatId::qq_group(123), 9).unwrap(),
             Some(InboxState::Read)
         );
     }
@@ -954,17 +961,17 @@ mod tests {
     #[test]
     fn set_cursor_registers_the_chat() {
         let (store, _dir) = store();
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
         assert!(store.known_chats().unwrap().is_empty());
-        store.set_cursor(chat, 7, "2026-10-29T00:00:00Z").unwrap();
+        store.set_cursor(&chat, 7, "2026-10-29T00:00:00Z").unwrap();
         assert_eq!(store.known_chats().unwrap(), vec![chat]);
     }
 
     #[test]
     fn outbound_ledger_tracks_unconfirmed() {
         let (store, _dir) = store();
-        let chat = ChatId::Private(42);
-        store.begin_send("i1", chat, "hello").unwrap();
+        let chat = ChatId::qq_private(42);
+        store.begin_send("i1", &chat, "hello").unwrap();
         assert_eq!(store.unconfirmed_sends().unwrap().len(), 1);
         store.finish_send("i1", "sent", Some(100)).unwrap();
         assert!(store.unconfirmed_sends().unwrap().is_empty());
@@ -973,18 +980,18 @@ mod tests {
     #[test]
     fn rebuild_index_recovers_missing_rows() {
         let (store, _dir) = store();
-        let chat = ChatId::Group(123);
-        store.append(&message(chat, 1, "a")).unwrap();
-        store.append(&message(chat, 2, "b")).unwrap();
+        let chat = ChatId::qq_group(123);
+        store.append(&message(&chat, 1, "a")).unwrap();
+        store.append(&message(&chat, 2, "b")).unwrap();
 
         {
             let conn = store.db.lock();
             conn.execute("DELETE FROM messages", []).unwrap();
         }
-        assert!(store.recent(chat, 10).unwrap().is_empty());
+        assert!(store.recent(&chat, 10).unwrap().is_empty());
         let repaired = store.rebuild_index().unwrap();
         assert_eq!(repaired, 2);
-        assert_eq!(store.recent(chat, 10).unwrap().len(), 2);
+        assert_eq!(store.recent(&chat, 10).unwrap().len(), 2);
     }
 
     /// 一行解不开（损坏 / 篡改 / 密钥不符）只跳过这一行：同一文件的其他行与其他文件
@@ -992,11 +999,11 @@ mod tests {
     #[test]
     fn rebuild_index_skips_undecodable_lines() {
         let (store, dir) = store();
-        let first = ChatId::Group(1);
-        let second = ChatId::Group(2);
-        store.append(&message(first, 1, "a1")).unwrap();
-        store.append(&message(first, 2, "a2")).unwrap();
-        store.append(&message(second, 3, "b1")).unwrap();
+        let first = ChatId::qq_group(1);
+        let second = ChatId::qq_group(2);
+        store.append(&message(&first, 1, "a1")).unwrap();
+        store.append(&message(&first, 2, "a2")).unwrap();
+        store.append(&message(&second, 3, "b1")).unwrap();
 
         // 找到第一个群的文件（文件头 peer_id = 1），把第一条消息的密文换成别的字节。
         let file = walk(dir.path())
@@ -1023,13 +1030,13 @@ mod tests {
         }
         assert_eq!(store.rebuild_index().unwrap(), 2);
         let texts: Vec<String> = store
-            .recent(first, 10)
+            .recent(&first, 10)
             .unwrap()
             .iter()
             .map(QqMessage::plain_text)
             .collect();
         assert_eq!(texts, vec!["a2"]);
-        assert_eq!(store.recent(second, 10).unwrap().len(), 1);
+        assert_eq!(store.recent(&second, 10).unwrap().len(), 1);
     }
 
     /// 文件写成功、索引事务丢失一次（崩溃在两者之间）：之后的行号仍然等于物理位置，
@@ -1037,9 +1044,9 @@ mod tests {
     #[test]
     fn a_lost_index_commit_does_not_shift_later_line_numbers() {
         let (store, _dir) = store();
-        let chat = ChatId::Group(123);
-        store.append(&message(chat, 1, "a")).unwrap();
-        store.append(&message(chat, 2, "b")).unwrap();
+        let chat = ChatId::qq_group(123);
+        store.append(&message(&chat, 1, "a")).unwrap();
+        store.append(&message(&chat, 2, "b")).unwrap();
         {
             let conn = store.db.lock();
             conn.execute("DELETE FROM messages WHERE message_id = 2", [])
@@ -1047,16 +1054,16 @@ mod tests {
             conn.execute("UPDATE message_files SET count = count - 1", [])
                 .unwrap();
         }
-        store.append(&message(chat, 3, "c")).unwrap();
+        store.append(&message(&chat, 3, "c")).unwrap();
         let texts: Vec<String> = store
-            .recent(chat, 10)
+            .recent(&chat, 10)
             .unwrap()
             .iter()
             .map(QqMessage::plain_text)
             .collect();
         assert_eq!(texts, vec!["a", "c"]);
         assert_eq!(store.rebuild_index().unwrap(), 1);
-        assert_eq!(store.recent(chat, 10).unwrap().len(), 3);
+        assert_eq!(store.recent(&chat, 10).unwrap().len(), 3);
     }
 
     /// 文件写成功、索引写失败：这次追加报错，文件里不留下那一行；同一条消息再投递一次只
@@ -1064,8 +1071,8 @@ mod tests {
     #[test]
     fn a_failed_index_write_leaves_no_line_behind() {
         let (store, dir) = store();
-        let chat = ChatId::Group(123);
-        store.append(&message(chat, 1, "a")).unwrap();
+        let chat = ChatId::qq_group(123);
+        store.append(&message(&chat, 1, "a")).unwrap();
         let file = walk(dir.path())
             .into_iter()
             .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
@@ -1081,27 +1088,27 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
             )
             .unwrap();
-        let error = store.append(&message(chat, 2, "b")).unwrap_err();
+        let error = store.append(&message(&chat, 2, "b")).unwrap_err();
         assert!(
             format!("{error:#}").contains("injected failure"),
             "{error:#}"
         );
         assert_eq!(std::fs::read(&file).unwrap(), before);
-        assert_eq!(store.recent(chat, 10).unwrap().len(), 1);
-        assert!(store.unread(Some(chat)).unwrap().len() == 1);
+        assert_eq!(store.recent(&chat, 10).unwrap().len(), 1);
+        assert!(store.unread(Some(&chat)).unwrap().len() == 1);
 
         store
             .db
             .lock()
             .execute_batch("DROP TRIGGER fail_update")
             .unwrap();
-        assert!(store.append(&message(chat, 2, "b")).unwrap());
-        store.append(&message(chat, 3, "c")).unwrap();
+        assert!(store.append(&message(&chat, 2, "b")).unwrap());
+        store.append(&message(&chat, 3, "c")).unwrap();
         // 文件头 + 三条消息，各一行；行号与物理位置一致，三条都读得出来。
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(text.lines().count(), 4);
         let texts: Vec<String> = store
-            .recent(chat, 10)
+            .recent(&chat, 10)
             .unwrap()
             .iter()
             .map(QqMessage::plain_text)
@@ -1120,8 +1127,8 @@ mod tests {
     #[test]
     fn a_torn_last_line_is_isolated_before_the_next_append() {
         let (store, dir) = store();
-        let chat = ChatId::Group(123);
-        store.append(&message(chat, 1, "a")).unwrap();
+        let chat = ChatId::qq_group(123);
+        store.append(&message(&chat, 1, "a")).unwrap();
         let file = walk(dir.path())
             .into_iter()
             .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
@@ -1134,8 +1141,8 @@ mod tests {
                 .unwrap();
             handle.write_all(b"{\"v\":1,\"kind\":\"mess").unwrap();
         }
-        store.append(&message(chat, 2, "b")).unwrap();
-        assert_eq!(store.recent(chat, 10).unwrap().len(), 2);
+        store.append(&message(&chat, 2, "b")).unwrap();
+        assert_eq!(store.recent(&chat, 10).unwrap().len(), 2);
     }
 
     /// 递归列出目录下的文件。
@@ -1156,10 +1163,11 @@ mod tests {
     fn concurrent_appends_keep_distinct_line_numbers() {
         let (store, dir) = store();
         let store = std::sync::Arc::new(store);
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
         std::thread::scope(|scope| {
             for id in 1..=16i64 {
                 let store = std::sync::Arc::clone(&store);
+                let chat = &chat;
                 scope.spawn(move || {
                     store
                         .append(&message(chat, id, &format!("body-{id}")))
@@ -1169,7 +1177,7 @@ mod tests {
         });
 
         for id in 1..=16i64 {
-            let loaded = store.load(chat, id).unwrap();
+            let loaded = store.load(&chat, id).unwrap();
             assert!(loaded.is_some(), "message {id} disappeared");
             let loaded = loaded.unwrap();
             assert_eq!(loaded.message_id, id);
@@ -1188,9 +1196,9 @@ mod tests {
     #[test]
     fn index_drift_does_not_return_the_wrong_message() {
         let (store, _dir) = store();
-        let chat = ChatId::Group(1);
-        store.append(&message(chat, 1, "first")).unwrap();
-        store.append(&message(chat, 2, "second")).unwrap();
+        let chat = ChatId::qq_group(1);
+        store.append(&message(&chat, 1, "first")).unwrap();
+        store.append(&message(&chat, 2, "second")).unwrap();
 
         {
             // 模拟崩溃后索引错位：id 2 指向 id 1 的行。
@@ -1202,10 +1210,10 @@ mod tests {
             .unwrap();
         }
 
-        assert!(store.load(chat, 2).unwrap().is_none());
+        assert!(store.load(&chat, 2).unwrap().is_none());
         assert!(
             store
-                .recent(chat, 10)
+                .recent(&chat, 10)
                 .unwrap()
                 .iter()
                 .all(|m| m.message_id != 2)
@@ -1220,13 +1228,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open_in_memory().unwrap());
         let key = Arc::new(MasterKey::from_bytes([6u8; 32]));
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
         let root = dir.path().to_path_buf();
         let open = |mode| {
             MessageStore::open(Arc::clone(&db), Arc::clone(&key), root.clone(), 0, mode).unwrap()
         };
         let text_of = |store: &MessageStore, id: i64| {
-            let loaded = store.load(chat, id).unwrap().unwrap();
+            let loaded = store.load(&chat, id).unwrap().unwrap();
             match &loaded.segments[0] {
                 crate::qq::event::Segment::Text { text } => text.clone(),
                 other => panic!("unexpected {other:?}"),
@@ -1234,21 +1242,21 @@ mod tests {
         };
 
         open(EncryptionMode::XChaCha20Poly1305)
-            .append(&message(chat, 1, "sealed first"))
+            .append(&message(&chat, 1, "sealed first"))
             .unwrap();
 
         // 按“明文”配置重新打开：旧的密文行照样解密，新的一行写成明文、落在同一个文件里。
         let plain = open(EncryptionMode::None);
-        plain.append(&message(chat, 2, "plain second")).unwrap();
+        plain.append(&message(&chat, 2, "plain second")).unwrap();
         assert_eq!(text_of(&plain, 1), "sealed first");
         assert_eq!(text_of(&plain, 2), "plain second");
 
         // 再改回加密：两条密文都读得出，中间那条明文不读。
         let sealed = open(EncryptionMode::XChaCha20Poly1305);
-        sealed.append(&message(chat, 3, "sealed third")).unwrap();
+        sealed.append(&message(&chat, 3, "sealed third")).unwrap();
         assert_eq!(text_of(&sealed, 1), "sealed first");
         assert_eq!(text_of(&sealed, 3), "sealed third");
-        let error = sealed.load(chat, 2).unwrap_err().to_string();
+        let error = sealed.load(&chat, 2).unwrap_err().to_string();
         assert!(error.contains("unencrypted line"), "{error}");
         // 三条确实在同一个文件里（同一个会话、同一天），不是各写各的文件。
         let files: i64 = db
@@ -1261,9 +1269,9 @@ mod tests {
     #[test]
     fn rebuild_restores_file_counts_and_inbox_state() {
         let (store, _dir) = store();
-        let chat = ChatId::Group(1);
-        store.append(&message(chat, 1, "a")).unwrap();
-        store.append(&message(chat, 2, "b")).unwrap();
+        let chat = ChatId::qq_group(1);
+        store.append(&message(&chat, 1, "a")).unwrap();
+        store.append(&message(&chat, 2, "b")).unwrap();
         {
             let conn = store.db.lock();
             conn.execute("DELETE FROM message_files", []).unwrap();
@@ -1273,7 +1281,7 @@ mod tests {
         assert!(store.unread(None).unwrap().is_empty());
 
         assert_eq!(store.rebuild_index().unwrap(), 2);
-        assert_eq!(store.load(chat, 1).unwrap().unwrap().message_id, 1);
+        assert_eq!(store.load(&chat, 1).unwrap().unwrap().message_id, 1);
         assert_eq!(store.unread_counts().unwrap(), vec![(chat, 2)]);
         let (disk, indexed) = store.index_file_counts().unwrap();
         assert_eq!(disk, indexed);
@@ -1285,8 +1293,8 @@ mod tests {
     #[test]
     fn stray_files_are_not_message_files() {
         let (store, dir) = store();
-        let chat = ChatId::Group(1);
-        store.append(&message(chat, 1, "a")).unwrap();
+        let chat = ChatId::qq_group(1);
+        store.append(&message(&chat, 1, "a")).unwrap();
         let day_dir = std::fs::read_dir(dir.path().join("messages/groups/1"))
             .unwrap()
             .next()
@@ -1302,7 +1310,7 @@ mod tests {
         // 重建不受它们影响：没有新补的行，文件数仍然一致。
         assert_eq!(store.rebuild_index().unwrap(), 0);
         assert_eq!(store.index_file_counts().unwrap(), (1, 1));
-        assert_eq!(store.load(chat, 1).unwrap().unwrap().message_id, 1);
+        assert_eq!(store.load(&chat, 1).unwrap().unwrap().message_id, 1);
     }
 
     #[test]
@@ -1319,17 +1327,17 @@ mod tests {
         )
         .unwrap()
         .with_retention_days(30);
-        let chat = ChatId::Group(1);
-        let mut old = message(chat, 1, "old");
+        let chat = ChatId::qq_group(1);
+        let mut old = message(&chat, 1, "old");
         old.time = Timestamp::now() - SignedDuration::from_hours(90 * 24);
         store.append(&old).unwrap();
 
-        let mut current = message(chat, 2, "new");
+        let mut current = message(&chat, 2, "new");
         current.time = Timestamp::now();
         store.append(&current).unwrap();
 
-        assert!(store.load(chat, 1).unwrap().is_none());
-        assert!(store.load(chat, 2).unwrap().is_some());
+        assert!(store.load(&chat, 1).unwrap().is_none());
+        assert!(store.load(&chat, 2).unwrap().is_some());
     }
 
     #[test]
@@ -1345,7 +1353,7 @@ mod tests {
             EncryptionMode::XChaCha20Poly1305,
         )
         .unwrap();
-        let mut old = message(ChatId::Group(1), 1, "old");
+        let mut old = message(&ChatId::qq_group(1), 1, "old");
         old.time = "2026-01-05T00:00:00Z".parse().unwrap();
         store.append(&old).unwrap();
         assert_eq!(store.unread_counts().unwrap().len(), 1);
@@ -1357,24 +1365,24 @@ mod tests {
     #[test]
     fn tampered_line_fails_to_decrypt() {
         let (store, dir) = store();
-        let chat = ChatId::Group(1);
-        store.append(&message(chat, 1, "a")).unwrap();
-        store.append(&message(chat, 2, "b")).unwrap();
+        let chat = ChatId::qq_group(1);
+        store.append(&message(&chat, 1, "a")).unwrap();
+        store.append(&message(&chat, 2, "b")).unwrap();
         let path = dir.path().join("messages/groups/1/2026-10/29.jsonl");
         let text = std::fs::read_to_string(&path).unwrap();
         let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
         lines.swap(1, 2); // 交换两行：AAD 里的 line_no 不匹配。
         std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
         // 行内 id 与索引不一致：宁可当作缺失，也不能返回错误的消息。
-        assert!(store.load(chat, 1).unwrap().is_none());
-        assert!(store.load(chat, 2).unwrap().is_none());
+        assert!(store.load(&chat, 1).unwrap().is_none());
+        assert!(store.load(&chat, 2).unwrap().is_none());
     }
 
     #[test]
     fn stale_pending_sends_become_unknown() {
         let (store, _dir) = store();
-        let chat = ChatId::Group(1);
-        store.begin_send("i1", chat, "send_group_msg").unwrap();
+        let chat = ChatId::qq_group(1);
+        store.begin_send("i1", &chat, "send_group_msg").unwrap();
         {
             let conn = store.db.lock();
             conn.execute(
@@ -1405,11 +1413,11 @@ mod tests {
         .unwrap();
 
         // 用相对时间，避免测试在跨月后失败：旧消息至少早 40 天，必然落在别的月份。
-        let mut old = message(ChatId::Group(1), 1, "old");
+        let mut old = message(&ChatId::qq_group(1), 1, "old");
         old.time = Timestamp::now() - SignedDuration::from_hours(40 * 24);
         store.append(&old).unwrap();
 
-        let mut current = message(ChatId::Group(1), 2, "now");
+        let mut current = message(&ChatId::qq_group(1), 2, "now");
         current.time = Timestamp::now();
         store.append(&current).unwrap();
 
@@ -1417,23 +1425,23 @@ mod tests {
         // 关键是当前月份的消息始终保留。
         let report = store.enforce_retention(0).unwrap();
         assert_eq!(report.removed_files, 0);
-        assert!(store.load(ChatId::Group(1), 2).unwrap().is_some());
-        assert!(store.load(ChatId::Group(1), 1).unwrap().is_none());
+        assert!(store.load(&ChatId::qq_group(1), 2).unwrap().is_some());
+        assert!(store.load(&ChatId::qq_group(1), 1).unwrap().is_none());
     }
 
     #[test]
     fn age_retention_removes_old_months() {
         let (store, _dir) = store();
-        let mut old = message(ChatId::Group(1), 1, "old");
+        let mut old = message(&ChatId::qq_group(1), 1, "old");
         old.time = "2020-01-05T00:00:00Z".parse().unwrap();
         store.append(&old).unwrap();
-        let current = message(ChatId::Group(1), 2, "now");
+        let current = message(&ChatId::qq_group(1), 2, "now");
         store.append(&current).unwrap();
 
         let report = store.enforce_retention(30).unwrap();
         assert_eq!(report.removed_messages, 1);
-        assert!(store.load(ChatId::Group(1), 1).unwrap().is_none());
-        assert!(store.load(ChatId::Group(1), 2).unwrap().is_some());
+        assert!(store.load(&ChatId::qq_group(1), 1).unwrap().is_none());
+        assert!(store.load(&ChatId::qq_group(1), 2).unwrap().is_some());
     }
 
     #[test]
@@ -1443,13 +1451,13 @@ mod tests {
         let key = Arc::new(MasterKey::from_bytes([5u8; 32]));
         let store =
             MessageStore::open(db, key, dir.path().to_path_buf(), 0, EncryptionMode::None).unwrap();
-        let chat = ChatId::Group(1);
-        store.append(&message(chat, 1, "visible")).unwrap();
+        let chat = ChatId::qq_group(1);
+        store.append(&message(&chat, 1, "visible")).unwrap();
         let path = dir.path().join("messages/groups/1/2026-10/29.jsonl");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"encryption\":\"none\""));
         assert_eq!(
-            store.load(chat, 1).unwrap().unwrap().plain_text(),
+            store.load(&chat, 1).unwrap().unwrap().plain_text(),
             "visible"
         );
     }

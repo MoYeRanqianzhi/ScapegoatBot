@@ -15,5 +15,5 @@ pub mod format;
 pub mod ledger;
 
 pub use client::{LoginInfo, QqClient};
-pub use event::{ChatId, QqEvent, QqMessage, Segment, Sender};
+pub use event::{QqEvent, QqMessage, Segment, Sender};
 pub use filter::{FilterVerdict, MessageFilter};

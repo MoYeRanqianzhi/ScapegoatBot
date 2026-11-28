@@ -20,8 +20,8 @@ use serde_json::Value;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use super::event::ChatId;
 use super::ledger::{OutboundLedger, produces_message};
+use crate::chat::{ChatId, ChatKind};
 
 /// 没连上 NapCat 时 [`QqClient::call`] 返回的错误以它开头。调用方据此区分“请求根本没有
 /// 发出去”（可以放心重试）与“发出去了但结果不明”（见 [`is_not_connected`]）。
@@ -248,14 +248,17 @@ impl QqClient {
 
     /// 发送消息，返回 `message_id`。
     pub async fn send_message(&self, chat: ChatId, segments: Vec<MessageSegment>) -> Result<i64> {
-        let (action, params) = match chat {
-            ChatId::Group(group) => (
+        let id = chat
+            .qq_id()
+            .with_context(|| format!("{chat} is not a QQ chat"))?;
+        let (action, params) = match chat.kind() {
+            ChatKind::Group => (
                 "send_group_msg",
-                serde_json::json!({ "group_id": group, "message": segments }),
+                serde_json::json!({ "group_id": id, "message": segments }),
             ),
-            ChatId::Private(user) => (
+            ChatKind::Private => (
                 "send_private_msg",
-                serde_json::json!({ "user_id": user, "message": segments }),
+                serde_json::json!({ "user_id": id, "message": segments }),
             ),
         };
         let response = self.call(action, params).await?;
@@ -275,19 +278,22 @@ impl QqClient {
     }
 
     /// 标记会话已读（设计 §4「首次成功请求后按来源标记」）。
-    pub async fn mark_read(&self, chat: ChatId) -> Result<()> {
-        let _ = match chat {
-            ChatId::Private(user) => {
+    pub async fn mark_read(&self, chat: &ChatId) -> Result<()> {
+        let id = chat
+            .qq_id()
+            .with_context(|| format!("{chat} is not a QQ chat"))?;
+        let _ = match chat.kind() {
+            ChatKind::Private => {
                 self.call(
                     "mark_private_msg_as_read",
-                    serde_json::json!({ "user_id": user }),
+                    serde_json::json!({ "user_id": id }),
                 )
                 .await
             }
-            ChatId::Group(group) => {
+            ChatKind::Group => {
                 self.call(
                     "mark_group_msg_as_read",
-                    serde_json::json!({ "group_id": group }),
+                    serde_json::json!({ "group_id": id }),
                 )
                 .await
             }

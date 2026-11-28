@@ -110,7 +110,11 @@ impl MonitorEvent {
             }),
             QqEvent::Notice(notice) => Some(Self {
                 kind: format!("notice:{}", notice.kind),
-                chat: notice.chat.map(|chat| chat.to_string()).unwrap_or_default(),
+                chat: notice
+                    .chat
+                    .as_ref()
+                    .map(|chat| chat.to_string())
+                    .unwrap_or_default(),
                 sender: notice.actor,
                 text: notice
                     .to_inbox_message()

@@ -307,12 +307,10 @@ fn approval_reply_sender(
     owner_qq: u64,
     master_qq: u64,
 ) -> Option<u64> {
-    if message.is_self {
+    if message.is_self || message.chat.is_group() {
         return None;
     }
-    let crate::qq::event::ChatId::Private(peer) = message.chat else {
-        return None;
-    };
+    let peer = message.chat.qq_id()?;
     let sender = message.sender.qq?;
     if sender != peer || sender == account_qq || sender == 0 {
         return None;

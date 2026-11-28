@@ -867,8 +867,8 @@ pub(crate) fn qq_number(value: &serde_json::Value) -> Option<u64> {
 pub(crate) fn chat_of(
     spec: &ActionSpec,
     params: &serde_json::Value,
-) -> Option<crate::qq::event::ChatId> {
-    use crate::qq::event::ChatId;
+) -> Option<crate::chat::ChatId> {
+    use crate::chat::ChatId;
     // 读取一个 id 字段；0 不是合法的群号或 QQ 号。
     let id = |field: &str| params.get(field).and_then(qq_number).filter(|id| *id != 0);
     match spec.action {
@@ -881,18 +881,18 @@ pub(crate) fn chat_of(
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
             match (message_type, id("group_id"), id("user_id")) {
-                ("group" | "", Some(group), None) => Some(ChatId::Group(group)),
-                ("private" | "", None, Some(user)) => Some(ChatId::Private(user)),
+                ("group" | "", Some(group), None) => Some(ChatId::qq_group(group)),
+                ("private" | "", None, Some(user)) => Some(ChatId::qq_private(user)),
                 _ => None,
             }
         }
         // 带 group_id 的戳一戳发生在群里，作用于那个群。
         "napcat.send_poke" => id("group_id")
-            .map(ChatId::Group)
-            .or_else(|| id("user_id").map(ChatId::Private)),
+            .map(ChatId::qq_group)
+            .or_else(|| id("user_id").map(ChatId::qq_private)),
         _ => match spec.scope_field {
-            Some("group_id") => id("group_id").map(ChatId::Group),
-            Some("user_id") => id("user_id").map(ChatId::Private),
+            Some("group_id") => id("group_id").map(ChatId::qq_group),
+            Some("user_id") => id("user_id").map(ChatId::qq_private),
             _ => None,
         },
     }

@@ -9,7 +9,7 @@ impl Runner {
     /// 新回合现在是否被暂停：`sbot ai stop` 或 `ESTOP`。
     ///
     /// 两者都只挡新回合；消息已经入库，恢复之后的回合看得到。
-    pub(super) fn new_turns_paused(&self, chat: ChatId) -> bool {
+    pub(super) fn new_turns_paused(&self, chat: &ChatId) -> bool {
         if let Some(reason) = self.model_pause_reason() {
             debug!(chat = %chat, "{reason}");
             return true;
@@ -42,7 +42,7 @@ impl Runner {
     /// transcript 里，运行中的上下文与重启后恢复出来的上下文就不一样了。
     pub(super) async fn accept_inbound(
         &self,
-        chat: ChatId,
+        chat: &ChatId,
         messages: &[QqMessage],
         sessions: &SessionStore,
     ) -> Result<(Vec<AgentMessage>, Vec<QqMessage>)> {
@@ -81,7 +81,7 @@ impl Runner {
     /// `[budget].chat_turns_per_hour`。
     ///
     /// 没到上限时把这一回合记进该会话的小时窗口，所以每个回合只能调用一次。
-    pub(super) async fn turn_budget_exhausted(&self, chat: ChatId) -> bool {
+    pub(super) async fn turn_budget_exhausted(&self, chat: &ChatId) -> bool {
         let Some(budget) = &self.config.budget else {
             return false;
         };
@@ -125,7 +125,7 @@ impl Runner {
         evidence: &TurnEvidence,
         sessions: &SessionStore,
     ) -> Vec<AgentMessage> {
-        let chat = input.chat;
+        let chat = &input.chat;
         let mut prompts = vec![AgentMessage::user(
             self.runtime_context(chat, sessions).render(),
         )];

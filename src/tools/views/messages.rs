@@ -21,7 +21,7 @@ impl Views {
         let mut entries = Vec::new();
         for peer in self.messages.peers(scope).map_err(storage)? {
             let chat = chat_from(scope, &peer.to_string())?;
-            if self.receive_allows(chat) {
+            if self.receive_allows(&chat) {
                 entries.push(dir_entry(&format!("/messages/{scope}/{peer}")));
             }
         }
@@ -35,9 +35,9 @@ impl Views {
     ) -> Result<Vec<ViewEntry>, VfsError> {
         let scope = normalize_scope(scope)?;
         let chat = chat_from(scope, peer)?;
-        self.ensure_receive(chat)?;
+        self.ensure_receive(&chat)?;
         let mut entries = Vec::new();
-        for month in self.messages.months(chat).map_err(storage)? {
+        for month in self.messages.months(&chat).map_err(storage)? {
             entries.push(dir_entry(&format!("/messages/{scope}/{peer}/{month}")));
         }
         Ok(entries)
@@ -51,9 +51,9 @@ impl Views {
     ) -> Result<Vec<ViewEntry>, VfsError> {
         let scope = normalize_scope(scope)?;
         let chat = chat_from(scope, peer)?;
-        self.ensure_receive(chat)?;
+        self.ensure_receive(&chat)?;
         let mut entries = Vec::new();
-        for day in self.messages.days(chat, month).map_err(storage)? {
+        for day in self.messages.days(&chat, month).map_err(storage)? {
             let dd = day.rsplit('-').next().unwrap_or(&day);
             entries.push(text_entry(&format!(
                 "/messages/{scope}/{peer}/{month}/{dd}.md"
@@ -74,13 +74,13 @@ impl Views {
                 .unread_counts()
                 .map_err(storage)?
                 .into_iter()
-                .filter(|(chat, _)| self.receive_allows(*chat))
+                .filter(|(chat, _)| self.receive_allows(chat))
                 .collect(),
             Some(filter) => {
                 // 按 chat 的字符串形式排序，与索引计数的 `ORDER BY chat` 一致。
                 let mut counts: BTreeMap<String, (ChatId, u64)> = BTreeMap::new();
                 for message in self.messages.unread(None).map_err(storage)? {
-                    if self.receive_allows(message.chat)
+                    if self.receive_allows(&message.chat)
                         && filter::matches_message(
                             filter,
                             &message,
@@ -128,10 +128,10 @@ impl Views {
         query: &ViewQuery,
         mark_read: bool,
     ) -> Result<ViewRead, VfsError> {
-        self.ensure_receive(chat)?;
+        self.ensure_receive(&chat)?;
         let messages = self
             .messages
-            .messages_for_day(chat, date)
+            .messages_for_day(&chat, date)
             .map_err(storage)?;
         if messages.is_empty() {
             return Err(VfsError::NotFound(path.to_string()));
@@ -139,7 +139,7 @@ impl Views {
         // 只有条件里有 `state:` / `unread` 时才查状态，一次查完这一天。
         let states = match &query.filter {
             Some(filter) if filter.needs_state() => {
-                self.messages.states_for_day(chat, date).map_err(storage)?
+                self.messages.states_for_day(&chat, date).map_err(storage)?
             }
             _ => std::collections::HashMap::new(),
         };
@@ -163,7 +163,7 @@ impl Views {
                 .iter()
                 .map(|message| message.message_id)
                 .collect();
-            self.messages.mark_read(chat, &ids).map_err(storage)?;
+            self.messages.mark_read(&chat, &ids).map_err(storage)?;
         }
         let mut out = page
             .items

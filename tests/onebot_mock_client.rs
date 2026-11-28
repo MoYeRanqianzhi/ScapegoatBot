@@ -13,8 +13,9 @@ use tokio::sync::Mutex;
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 
+use scapegoat_bot::chat::ChatId;
 use scapegoat_bot::qq::client::QqClient;
-use scapegoat_bot::qq::event::{ChatId, QqEvent, normalize};
+use scapegoat_bot::qq::event::{QqEvent, normalize};
 
 /// 启动一个最小 OneBot 11 服务端，返回 URL 与收到的 action 记录。
 async fn mock_onebot() -> (String, Arc<Mutex<Vec<Value>>>) {
@@ -96,7 +97,7 @@ async fn napcat_client_connects_sends_and_receives() {
 
     let mut subscription = client.subscribe();
     let message_id = client
-        .send_text(ChatId::Group(42), "hello from sbot", None)
+        .send_text(ChatId::qq_group(42), "hello from sbot", None)
         .await
         .unwrap();
     assert_eq!(message_id, 12345);
@@ -120,7 +121,7 @@ async fn napcat_client_connects_sends_and_receives() {
     let normalized = normalize(&event.name, &event.data);
     match normalized {
         QqEvent::Message(message) => {
-            assert_eq!(message.chat, ChatId::Group(42));
+            assert_eq!(message.chat, ChatId::qq_group(42));
             assert_eq!(message.message_id, 555);
             assert_eq!(message.sender.qq, Some(10001));
             assert_eq!(message.plain_text(), "hello");
@@ -266,7 +267,7 @@ async fn a_failed_action_is_sent_exactly_once() {
     client.connect().await.unwrap();
     let started = std::time::Instant::now();
     let error = client
-        .send_text(ChatId::Group(42), "hello", None)
+        .send_text(ChatId::qq_group(42), "hello", None)
         .await
         .unwrap_err();
     assert!(
@@ -292,7 +293,7 @@ async fn calls_fail_fast_while_disconnected() {
 
     let started = std::time::Instant::now();
     let error = client
-        .send_text(ChatId::Group(42), "hello", None)
+        .send_text(ChatId::qq_group(42), "hello", None)
         .await
         .unwrap_err();
     assert!(started.elapsed() < std::time::Duration::from_secs(1));

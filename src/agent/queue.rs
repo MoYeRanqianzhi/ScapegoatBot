@@ -24,8 +24,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{Mutex, Semaphore, mpsc};
 use tracing::{debug, warn};
 
+use crate::chat::ChatId;
 use crate::config::{DropPolicy, QueueConfig, QueueMode};
-use crate::qq::event::{ChatId, QqMessage};
+use crate::qq::event::QqMessage;
 
 /// 回合结束后开下一个回合前的短暂间隔（毫秒）：让收尾时到达的消息赶上同一批。
 const FOLLOW_UP_DELAY_MS: u64 = 50;
@@ -140,10 +141,13 @@ impl ChatQueue {
 
     /// 注入一条已通过过滤器的消息。
     pub(crate) async fn ingest(self: &Arc<Self>, message: QqMessage) {
-        let chat = message.chat;
         let config = self.config();
         let mut states = self.states.lock().await;
-        let state = states.entry(chat).or_default();
+        let state = match states.get_mut(&message.chat) {
+            Some(state) => state,
+            // 状态表的键独立于 pending 中的消息，只有首次插入才需取得一份所有权。
+            None => states.entry(message.chat.clone()).or_default(),
+        };
 
         // 回合进行中：steer 模式直接注入。
         if config.mode == QueueMode::Steer
@@ -161,6 +165,8 @@ impl ChatQueue {
             return;
         }
 
+        // 计时器独立运行，消息进 pending 后只在需要计时时留一份标识。
+        let timer_chat = state.active.is_none().then(|| message.chat.clone());
         self.push_with_caps(state, message);
         state.token = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
         let token = state.token;
@@ -168,7 +174,7 @@ impl ChatQueue {
         // 如果已有回合在跑，等它结束；否则按去抖窗口触发。
         // 空闲时总是用最新 token 重新计时：旧计时器会因 token 不匹配而作废，
         // 但它持有的预约由新计时器继承，所以只在没有预约时补一次计数。
-        if state.active.is_none() {
+        if let Some(chat) = timer_chat {
             if state.pending_batches == 0 {
                 state.pending_batches = 1;
             }
@@ -237,7 +243,7 @@ impl ChatQueue {
             state.active = Some(steering_tx.clone());
             (
                 TurnInput {
-                    chat,
+                    chat: chat.clone(),
                     messages,
                     dropped,
                 },
@@ -309,11 +315,11 @@ impl ChatQueue {
 
     /// 当前待处理消息数（测试与 status 使用）。
     #[cfg(test)]
-    pub(crate) async fn pending(&self, chat: ChatId) -> usize {
+    pub(crate) async fn pending(&self, chat: &ChatId) -> usize {
         self.states
             .lock()
             .await
-            .get(&chat)
+            .get(chat)
             .map(|state| state.pending.len())
             .unwrap_or(0)
     }
@@ -389,10 +395,10 @@ mod tests {
         }
     }
 
-    fn msg(chat: ChatId, id: i64) -> QqMessage {
+    fn msg(chat: &ChatId, id: i64) -> QqMessage {
         QqMessage {
             message_id: id,
-            chat,
+            chat: chat.clone(),
             sender: Sender {
                 qq: Some(1),
                 nickname: "n".to_owned(),
@@ -438,9 +444,9 @@ mod tests {
         let mut cfg = config();
         cfg.debounce_ms = 40;
         let queue = ChatQueue::new(cfg, handler.clone());
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
         for id in 1..=3 {
-            queue.ingest(msg(chat, id)).await;
+            queue.ingest(msg(&chat, id)).await;
         }
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
@@ -455,15 +461,15 @@ mod tests {
         let mut cfg = config();
         cfg.debounce_ms = 40;
         let queue = ChatQueue::new(cfg, handler.clone());
-        queue.ingest(msg(ChatId::Group(1), 1)).await;
-        queue.ingest(msg(ChatId::Private(2), 1)).await;
+        queue.ingest(msg(&ChatId::qq_group(1), 1)).await;
+        queue.ingest(msg(&ChatId::qq_private(2), 1)).await;
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
         let calls = handler.calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
-        let chats: Vec<ChatId> = calls.iter().map(|call| call.chat).collect();
-        assert!(chats.contains(&ChatId::Group(1)));
-        assert!(chats.contains(&ChatId::Private(2)));
+        let chats: Vec<ChatId> = calls.iter().map(|call| call.chat.clone()).collect();
+        assert!(chats.contains(&ChatId::qq_group(1)));
+        assert!(chats.contains(&ChatId::qq_private(2)));
     }
 
     #[tokio::test(start_paused = true)]
@@ -472,11 +478,11 @@ mod tests {
         let mut cfg = config();
         cfg.debounce_ms = 200;
         let queue = ChatQueue::new(cfg, handler.clone());
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
         for id in 1..=6 {
-            queue.ingest(msg(chat, id)).await;
+            queue.ingest(msg(&chat, id)).await;
         }
-        assert_eq!(queue.pending(chat).await, 3);
+        assert_eq!(queue.pending(&chat).await, 3);
 
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         let calls = handler.calls.lock().unwrap();
@@ -494,12 +500,12 @@ mod tests {
         cfg.debounce_ms = 20;
         cfg.mode = QueueMode::Followup;
         let queue = ChatQueue::new(cfg, handler.clone());
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
 
-        queue.ingest(msg(chat, 1)).await;
+        queue.ingest(msg(&chat, 1)).await;
         tokio::time::sleep(std::time::Duration::from_millis(60)).await;
         // 回合进行中到达：按 followup 留到下一批。
-        queue.ingest(msg(chat, 2)).await;
+        queue.ingest(msg(&chat, 2)).await;
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
 
         {
@@ -528,13 +534,13 @@ mod tests {
             cfg.debounce_ms = 20;
             cfg.mode = mode;
             let queue = ChatQueue::new(cfg, handler.clone());
-            let chat = ChatId::Group(1);
+            let chat = ChatId::qq_group(1);
 
-            queue.ingest(msg(chat, 1)).await;
+            queue.ingest(msg(&chat, 1)).await;
             tokio::time::sleep(std::time::Duration::from_millis(40)).await;
             // 第一回合进行中到达两条。
-            queue.ingest(msg(chat, 2)).await;
-            queue.ingest(msg(chat, 3)).await;
+            queue.ingest(msg(&chat, 2)).await;
+            queue.ingest(msg(&chat, 3)).await;
             tokio::time::sleep(std::time::Duration::from_millis(600)).await;
 
             let calls = handler.calls.lock().unwrap();
@@ -565,13 +571,13 @@ mod tests {
         cfg.max_concurrent = 1;
         cfg.debounce_ms = 30;
         let queue = ChatQueue::new(cfg, handler.clone());
-        let chat = ChatId::Group(1);
-        queue.ingest(msg(chat, 1)).await;
+        let chat = ChatId::qq_group(1);
+        queue.ingest(msg(&chat, 1)).await;
         // 等去抖触发、回合开始。
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
 
         // 回合正在进行，新消息走 steering。
-        queue.ingest(msg(chat, 2)).await;
+        queue.ingest(msg(&chat, 2)).await;
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
         let calls = handler.calls.lock().unwrap();
@@ -587,7 +593,7 @@ mod tests {
         let handler = Arc::new(RecordingHandler::default());
         let queue = ChatQueue::new(config(), handler);
         assert!(queue.is_idle().await);
-        queue.ingest(msg(ChatId::Group(1), 1)).await;
+        queue.ingest(msg(&ChatId::qq_group(1), 1)).await;
         assert!(!queue.is_idle().await);
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         assert!(queue.is_idle().await);
@@ -625,14 +631,14 @@ mod tests {
         let mut cfg = config();
         cfg.debounce_ms = 20;
         let queue = ChatQueue::new(cfg, handler.clone());
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
 
-        queue.ingest(msg(chat, 1)).await;
+        queue.ingest(msg(&chat, 1)).await;
         tokio::time::timeout(std::time::Duration::from_secs(2), handler.closed.notified())
             .await
             .expect("the first turn should start and close its steering receiver");
         // close 已生效：这条 send 会失败，ChatQueue 必须把它回填到 pending。
-        queue.ingest(msg(chat, 2)).await;
+        queue.ingest(msg(&chat, 2)).await;
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
         let calls = handler.calls.lock().unwrap();
@@ -695,13 +701,13 @@ mod tests {
         cfg.debounce_ms = 20;
         cfg.mode = QueueMode::Steer;
         let queue = ChatQueue::new(cfg, handler.clone());
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
 
-        queue.ingest(msg(chat, 1)).await;
+        queue.ingest(msg(&chat, 1)).await;
         // 等第一回合开始，再 steer 两条进去。
         tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-        queue.ingest(msg(chat, 2)).await;
-        queue.ingest(msg(chat, 3)).await;
+        queue.ingest(msg(&chat, 2)).await;
+        queue.ingest(msg(&chat, 3)).await;
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
             handler.steered.notified(),
@@ -709,7 +715,7 @@ mod tests {
         .await
         .expect("the first turn should receive both steering messages");
         // steering 已关闭：这条进 pending。
-        queue.ingest(msg(chat, 4)).await;
+        queue.ingest(msg(&chat, 4)).await;
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
         let calls = handler.calls.lock().unwrap();

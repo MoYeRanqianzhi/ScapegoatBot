@@ -283,7 +283,7 @@ pub async fn load_config_monitors(
                     continue;
                 }
                 lines.push(format::render_inbound(&message));
-                let _ = messages.mark_read(message.chat, &[message.message_id]);
+                let _ = messages.mark_read(&message.chat, &[message.message_id]);
             }
             if !lines.is_empty() {
                 manager

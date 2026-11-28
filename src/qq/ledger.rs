@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::sync::Notify;
 
-use super::event::{ChatId, QqMessage, Segment, parse_segments};
+use super::event::{QqMessage, Segment, parse_segments};
+use crate::chat::ChatId;
 
 /// 登记保留多久。回声通常在一秒内到达；留足余量应对 NapCat 重连后补推。
 const RETENTION: Duration = Duration::from_secs(600);
@@ -72,8 +73,8 @@ struct Entry {
 }
 
 impl Entry {
-    fn same_chat(&self, chat: ChatId) -> bool {
-        self.chat.is_none_or(|own| own == chat)
+    fn same_chat(&self, chat: &ChatId) -> bool {
+        self.chat.as_ref().is_none_or(|own| own == chat)
     }
 }
 
@@ -162,7 +163,7 @@ impl OutboundLedger {
         //    （失败/超时不代表没发出去）时，任何内容都算——按安全方向偏向“是 agent 发的”。
         if let Some(entry) = entries.iter_mut().find(|entry| {
             !entry.claimed
-                && entry.same_chat(message.chat)
+                && entry.same_chat(&message.chat)
                 && (entry
                     .fingerprint
                     .as_deref()
@@ -175,7 +176,7 @@ impl OutboundLedger {
         // 3) 同一 chat 还有发送在途：可能就是它，等它返回看 id。
         if entries
             .iter()
-            .any(|entry| entry.in_flight && !entry.claimed && entry.same_chat(message.chat))
+            .any(|entry| entry.in_flight && !entry.claimed && entry.same_chat(&message.chat))
         {
             return Verdict::Pending;
         }
@@ -216,8 +217,12 @@ fn target_chat(params: &Value) -> Option<ChatId> {
     };
     id("group_id")
         .filter(|group| *group != 0)
-        .map(ChatId::Group)
-        .or_else(|| id("user_id").filter(|user| *user != 0).map(ChatId::Private))
+        .map(ChatId::qq_group)
+        .or_else(|| {
+            id("user_id")
+                .filter(|user| *user != 0)
+                .map(ChatId::qq_private)
+        })
 }
 
 /// 发出去的内容会在回声里长成什么样；无法预知时返回 `None`。
@@ -299,14 +304,14 @@ mod tests {
         // 回声先于响应到达：按指纹认领。
         assert!(
             ledger
-                .claim(&echo(ChatId::Group(1), 9, text("hi  there")))
+                .claim(&echo(ChatId::qq_group(1), 9, text("hi  there")))
                 .await
         );
         ledger.finish(ticket, Some(&json!({"message_id": 9})));
         // 一次发送只认领一条回声：主人随后手打的同样文字是主人的。
         assert!(
             !ledger
-                .claim(&echo(ChatId::Group(1), 10, text("hi there")))
+                .claim(&echo(ChatId::qq_group(1), 10, text("hi there")))
                 .await
         );
     }
@@ -316,14 +321,22 @@ mod tests {
         let ledger = OutboundLedger::default();
         let ticket = ledger.begin("send_private_msg", &json!({"user_id": 2, "message": "ok"}));
         ledger.finish(ticket, Some(&json!({"message_id": 5})));
-        assert!(ledger.claim(&echo(ChatId::Private(2), 5, text("ok"))).await);
+        assert!(
+            ledger
+                .claim(&echo(ChatId::qq_private(2), 5, text("ok")))
+                .await
+        );
         assert!(
             !ledger
-                .claim(&echo(ChatId::Private(2), 6, text("我自己打的")))
+                .claim(&echo(ChatId::qq_private(2), 6, text("我自己打的")))
                 .await
         );
         // 别的 chat 里的同样内容也与这次发送无关。
-        assert!(!ledger.claim(&echo(ChatId::Private(3), 7, text("ok"))).await);
+        assert!(
+            !ledger
+                .claim(&echo(ChatId::qq_private(3), 7, text("ok")))
+                .await
+        );
     }
 
     #[tokio::test]
@@ -338,7 +351,7 @@ mod tests {
             tokio::spawn(async move {
                 // NapCat 改写成了别的形状：指纹对不上，只能等 id。
                 ledger
-                    .claim(&echo(ChatId::Group(1), 42, text("[unexpected]")))
+                    .claim(&echo(ChatId::qq_group(1), 42, text("[unexpected]")))
                     .await
             })
         };
@@ -357,12 +370,12 @@ mod tests {
         ledger.finish(ticket, None);
         assert!(
             ledger
-                .claim(&echo(ChatId::Group(1), 11, text("anything")))
+                .claim(&echo(ChatId::qq_group(1), 11, text("anything")))
                 .await
         );
         assert!(
             !ledger
-                .claim(&echo(ChatId::Group(1), 12, text("anything")))
+                .claim(&echo(ChatId::qq_group(1), 12, text("anything")))
                 .await
         );
     }
@@ -375,7 +388,7 @@ mod tests {
         ledger.finish(ticket, None);
         assert!(
             ledger
-                .claim(&echo(ChatId::Group(1), 8, text("rewritten")))
+                .claim(&echo(ChatId::qq_group(1), 8, text("rewritten")))
                 .await
         );
     }

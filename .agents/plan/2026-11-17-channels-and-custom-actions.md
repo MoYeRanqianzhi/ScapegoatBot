@@ -547,3 +547,23 @@ A – D 各自都能独立发版、独立验证。E 值得单独再写一份设�
   只需要扩充“已知渠道”，不必再改解析。三、做法是先钉住再重构：第一个提交在旧代码上用字面量钉住 QQ
   会话标识的每一种对外形式（文本、serde、文件路径、索引列、VFS 路径与 `/inbox` 的排序），第二个提交
   重构时这些测试的期望值一个字都不改。
+- 2026-11-29 E1 预检暂停：旧文本解析拒绝 `group:0`，但显式群事件的 `group_id = 0` 仍可归档并回读。
+  合成事件经 `normalize`、`append`、`load` 实测：`messages/groups/0/…`、索引 `group:0`、负载
+  `{"kind":"group","id":0}`（`src/qq/event.rs:325`、`src/storage/messages.rs:207`、
+  `src/storage/messages/codec.rs:146`）。无 NapCat 的控制回合也构造 `Private(0)`（`src/app/mod.rs:427`、
+  `src/agent/runner/injected.rs:63`）。负责人确认：QQ 值用规范十进制保存任意 `u64`（含零），数值构造和
+  serde 读回都保留零；`parse` 及 QQ 的 `new` 共用旧文本规则，仍拒绝零，`group:01`、`group:+1` 都归一为
+  `group:1`。旧文本输入规则与新值的规范写法是两个层面。
+- 2026-11-29 E1 兼容检查：`/inbox` 根目录沿用 `unread_counts` 中的 SQL 文本顺序（`group:10` 在
+  `group:9` 前）；批量标记已读则按 `group_by_chat` 的 `BTreeMap` 键顺序（`group:9` 在 `group:10` 前）。
+  两个顺序分别钉住。VFS 按 `/` 切分路径（`src/vfs/path.rs:78`），因此 E1 只在 `parse_chat_segment`
+  检查未知渠道并做单元测试；E3 要定 `/inbox` 和 `/messages` 下的渠道路径，§4a 提议的后者为
+  `/messages/<channel>/…`。
+- 2026-11-29 E1 兼容测试先提交 `a3f8222`（旧类型下通过，Windows 701 通过、2 个实端点测试按原设置忽略）。
+  `Hash` 固定 QQ 原枚举的 `isize` 判别值加 `u64`；归档测试独立用旧 AAD 解密以免读写一起漂移。
+  类型放 `src/chat.rs`，`ChannelName` 用无分配的 QQ 表示和共享的其他名字，id 用 `Arc<str>`。
+  QQ 比较规范数字串的长度再比较字符串；队列只在插入键或跨任务持有时克隆，存储查找和过滤借用 chat。
+- 2026-11-29 E1 已知渠道检查在 IPC `--scope` 与 VFS `parse_chat_segment`，不进 `ChatId::parse`：
+  索引与账本的读回要能解带渠道的字符串。OneBot 与工具的数值目标仍只能构造 QQ；配置范围与 monitor
+  条件仍比较字符串。归档写入仍只用 QQ 的路径、行头与 AAD；其他渠道的文本与 serde 已能往返，
+  但先不让它们入站或写归档（路径设计见 §4a）。无数据库迁移，也不改 `Sender`。

@@ -28,8 +28,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::ExecutionMode;
+use crate::chat::ChatId;
 use crate::qq::event::{QqMessage, Sender};
-use crate::qq::{ChatId, QqClient, format};
+use crate::qq::{QqClient, format};
 use crate::security::Gate;
 use crate::storage::messages::MessageStore;
 use crate::tools::net::NetPolicy;
@@ -278,7 +279,7 @@ impl ApiTool {
             .and_then(qq_number)
     }
 
-    fn scope_allowed(&self, chat: ChatId) -> bool {
+    fn scope_allowed(&self, chat: &ChatId) -> bool {
         if self.send_scopes.is_empty() {
             return false;
         }
@@ -290,15 +291,15 @@ impl ApiTool {
     /// 查询类动作的 chat 目标：`group_id` 优先，其次 `user_id`。
     fn query_chat(params: &Value) -> Option<ChatId> {
         if let Some(group) = params.get("group_id").and_then(qq_number) {
-            return Some(ChatId::Group(group));
+            return Some(ChatId::qq_group(group));
         }
         params
             .get("user_id")
             .and_then(qq_number)
-            .map(ChatId::Private)
+            .map(ChatId::qq_private)
     }
 
-    fn receive_allows(&self, chat: ChatId) -> bool {
+    fn receive_allows(&self, chat: &ChatId) -> bool {
         let Some(scopes) = &self.receive_scopes else {
             return true;
         };
@@ -1328,7 +1329,7 @@ Any other namespace is an adapter: a program the owner installed on this host (c
 
     /// 归档里放入若干条 `(message_id, chat)` 的消息；返回消息库与它的临时目录。
     fn archive_with(
-        entries: &[(i64, crate::qq::event::ChatId)],
+        entries: &[(i64, crate::chat::ChatId)],
     ) -> (Arc<MessageStore>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(crate::storage::Database::open_in_memory().unwrap());
@@ -1346,7 +1347,7 @@ Any other namespace is an adapter: a program the owner installed on this host (c
         for (message_id, chat) in entries {
             let message = crate::qq::event::QqMessage {
                 message_id: *message_id,
-                chat: *chat,
+                chat: chat.clone(),
                 sender: crate::qq::event::Sender {
                     qq: Some(20000),
                     nickname: "Bob".to_owned(),
@@ -1368,7 +1369,7 @@ Any other namespace is an adapter: a program the owner installed on this host (c
 
     #[tokio::test]
     async fn get_msg_uses_the_chat_lookup_for_scopes() {
-        let (messages, _dir) = archive_with(&[(77, crate::qq::event::ChatId::Group(2))]);
+        let (messages, _dir) = archive_with(&[(77, crate::chat::ChatId::qq_group(2))]);
 
         let tool = tool(Some(Arc::new(FakeGateway::default())), None)
             .with_receive_scopes(vec!["group:1".to_owned()])
@@ -1486,8 +1487,8 @@ Any other namespace is an adapter: a program the owner installed on this host (c
     async fn message_id_actions_are_bound_to_the_archived_chat() {
         let gateway = Arc::new(FakeGateway::default());
         let (messages, _dir) = archive_with(&[
-            (11, crate::qq::event::ChatId::Group(1)),
-            (22, crate::qq::event::ChatId::Group(2)),
+            (11, crate::chat::ChatId::qq_group(1)),
+            (22, crate::chat::ChatId::qq_group(2)),
         ]);
         let tool = ApiTool::new(
             Some(gateway.clone()),
@@ -2310,7 +2311,7 @@ Any other namespace is an adapter: a program the owner installed on this host (c
         // FakeGateway 返回 data.message_id = 42。
         assert_eq!(
             messages.chat_for_message(42).unwrap(),
-            Some(crate::qq::event::ChatId::Group(1))
+            Some(crate::chat::ChatId::qq_group(1))
         );
 
         let poke = tool
@@ -2323,12 +2324,12 @@ Any other namespace is an adapter: a program the owner installed on this host (c
         assert!(!poke.is_error, "{}", poke.content);
         // 戳一戳没有生成归档消息，也不会被记到 `private:30000`。
         let group = messages
-            .recent(crate::qq::event::ChatId::Group(1), 10)
+            .recent(&crate::chat::ChatId::qq_group(1), 10)
             .unwrap();
         assert_eq!(group.len(), 1, "{group:?}");
         assert!(
             messages
-                .recent(crate::qq::event::ChatId::Private(30000), 10)
+                .recent(&crate::chat::ChatId::qq_private(30000), 10)
                 .unwrap()
                 .is_empty()
         );
@@ -2344,13 +2345,13 @@ Any other namespace is an adapter: a program the owner installed on this host (c
         let chat = |params: Value| crate::actions::chat_of(spec, &params);
         assert_eq!(
             chat(json!({"message_type": "group", "group_id": 1})),
-            Some(ChatId::Group(1))
+            Some(ChatId::qq_group(1))
         );
         assert_eq!(
             chat(json!({"message_type": "private", "user_id": 2})),
-            Some(ChatId::Private(2))
+            Some(ChatId::qq_private(2))
         );
-        assert_eq!(chat(json!({"group_id": 1})), Some(ChatId::Group(1)));
+        assert_eq!(chat(json!({"group_id": 1})), Some(ChatId::qq_group(1)));
         // NapCat 在私聊对象查不到时会改发到 group_id：两者同时出现一律不认。
         assert_eq!(
             chat(json!({"message_type": "private", "user_id": 2, "group_id": 1})),

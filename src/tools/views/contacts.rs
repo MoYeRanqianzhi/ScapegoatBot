@@ -45,7 +45,7 @@ impl Views {
         Ok(friends
             .iter()
             .filter_map(|friend| id_field(friend, "user_id"))
-            .filter(|qq| self.receive_allows(ChatId::Private(*qq)))
+            .filter(|qq| self.receive_allows(&ChatId::qq_private(*qq)))
             .map(|qq| text_entry(&format!("/friends/{qq}.md")))
             .collect())
     }
@@ -55,7 +55,7 @@ impl Views {
         Ok(groups
             .iter()
             .filter_map(|group| id_field(group, "group_id"))
-            .filter(|gid| self.receive_allows(ChatId::Group(*gid)))
+            .filter(|gid| self.receive_allows(&ChatId::qq_group(*gid)))
             .flat_map(|gid| {
                 [
                     text_entry(&format!("/groups/{gid}.md")),
@@ -67,7 +67,7 @@ impl Views {
 
     pub(super) async fn list_group_members(&self, group: &str) -> Result<Vec<ViewEntry>, VfsError> {
         let gid = parse_id(group, "/groups")?;
-        self.ensure_receive(ChatId::Group(gid))?;
+        self.ensure_receive(&ChatId::qq_group(gid))?;
         let members = self
             .contacts_list("get_group_member_list", json!({"group_id": gid}))
             .await?;
@@ -81,7 +81,7 @@ impl Views {
     /// `/friends/<qq>.md`：好友列表里的那一项。
     pub(super) async fn read_friend(&self, file: &str) -> Result<ViewRead, VfsError> {
         let qq = parse_md_id(file, "/friends")?;
-        self.ensure_receive(ChatId::Private(qq))?;
+        self.ensure_receive(&ChatId::qq_private(qq))?;
         let friends = self.contacts_list("get_friend_list", json!({})).await?;
         let friend = friends
             .iter()
@@ -93,7 +93,7 @@ impl Views {
     /// `/groups/<gid>.md`：群资料。
     pub(super) async fn read_group(&self, file: &str) -> Result<ViewRead, VfsError> {
         let gid = parse_md_id(file, "/groups")?;
-        self.ensure_receive(ChatId::Group(gid))?;
+        self.ensure_receive(&ChatId::qq_group(gid))?;
         let info = self
             .contacts_query("get_group_info", json!({"group_id": gid}))
             .await?;
@@ -107,7 +107,7 @@ impl Views {
         file: &str,
     ) -> Result<ViewRead, VfsError> {
         let gid = parse_id(group, "/groups")?;
-        self.ensure_receive(ChatId::Group(gid))?;
+        self.ensure_receive(&ChatId::qq_group(gid))?;
         let qq = parse_md_id(file, &format!("/groups/{gid}"))?;
         let info = self
             .contacts_query(

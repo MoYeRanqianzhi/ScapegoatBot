@@ -283,8 +283,8 @@ struct FileRow {
 fn line_chat(value: &Value) -> Option<ChatId> {
     let peer = value.get("peer_id").and_then(Value::as_u64)?;
     match value.get("scope").and_then(Value::as_str)? {
-        "groups" => Some(ChatId::Group(peer)),
-        "private" => Some(ChatId::Private(peer)),
+        "groups" => Some(ChatId::qq_group(peer)),
+        "private" => Some(ChatId::qq_private(peer)),
         _ => None,
     }
 }

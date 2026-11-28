@@ -153,7 +153,7 @@ impl ApiTool {
     fn check_receive_scope(&self, spec: &ActionSpec, params: &Value) -> Result<(), String> {
         if spec.reach == Reach::ExternalRead
             && let Some(chat) = Self::query_chat(params)
-            && !self.receive_allows(chat)
+            && !self.receive_allows(&chat)
         {
             return Err(format!(
                 "receive scope does not allow reading {chat}; adjust [agent].receive_scopes"
@@ -164,7 +164,7 @@ impl ApiTool {
             && let Some(store) = &self.messages
         {
             let chat = Self::archived_chat(store, params);
-            if !chat.is_some_and(|chat| self.receive_allows(chat)) {
+            if !chat.is_some_and(|chat| self.receive_allows(&chat)) {
                 return Err("receive scope does not allow reading this message".to_owned());
             }
         }
@@ -189,7 +189,8 @@ impl ApiTool {
         // 群管理（踢人、禁言、改名片……）本身不需要 owner intent，但只能管触发本回合的
         // 那个群：在 A 群的回合里去 B 群踢人，是把 A 群的内容变成对 B 群的动作。
         if spec.category == Category::Admin
-            && let (Some(chat), Some(origin)) = (target, ctx.evidence.origin_chat.as_deref())
+            && let (Some(chat), Some(origin)) =
+                (target.as_ref(), ctx.evidence.origin_chat.as_deref())
             && chat.to_string() != origin
         {
             return Err(format!(
@@ -202,10 +203,11 @@ impl ApiTool {
             return Ok(());
         }
         let same_chat = spec.category == Category::Message
-            && target.is_some_and(|chat| {
+            && target.as_ref().is_some_and(|chat| {
                 ctx.evidence.origin_chat.as_deref() == Some(chat.to_string().as_str())
             });
-        let to_master = matches!(target, Some(ChatId::Private(qq)) if qq == self.master_qq);
+        let to_master =
+            target.is_some_and(|chat| !chat.is_group() && chat.qq_id() == Some(self.master_qq));
         if same_chat || to_master {
             return Ok(());
         }
@@ -233,7 +235,7 @@ impl ApiTool {
             && let Some(store) = &self.messages
         {
             return match Self::archived_chat(store, params) {
-                Some(chat) if self.scope_allowed(chat) => Ok(()),
+                Some(chat) if self.scope_allowed(&chat) => Ok(()),
                 Some(chat) => Err(format!(
                     "message {} belongs to {chat}, which is outside [agent].send_scopes.",
                     params["message_id"]
@@ -246,7 +248,7 @@ impl ApiTool {
             };
         }
         match crate::actions::chat_of(spec, params) {
-            Some(chat) if self.scope_allowed(chat) => Ok(()),
+            Some(chat) if self.scope_allowed(&chat) => Ok(()),
             Some(chat) => Err(format!(
                 "{chat} is outside [agent].send_scopes; {} is not allowed there.",
                 spec.action
@@ -353,7 +355,7 @@ impl ApiTool {
         if crate::actions::published_view(spec, &params).is_some()
             && let Some(chat) = crate::actions::chat_of(spec, &params)
         {
-            crate::hooks::before_send(&self.event_hooks, chat, text_field, &mut params)
+            crate::hooks::before_send(&self.event_hooks, &chat, text_field, &mut params)
                 .map_err(|error| format!("BeforeSend hook blocked the send: {error}"))?;
         }
         let wire =
@@ -385,7 +387,8 @@ impl ApiTool {
                 self.counter.fetch_add(1, Ordering::Relaxed)
             )
         });
-        if let (Some(id), Some(messages), Some(chat)) = (&ledger_id, &self.messages, chat) {
+        if let (Some(id), Some(messages), Some(chat)) = (&ledger_id, &self.messages, chat.as_ref())
+        {
             let _ = messages.begin_send(id, chat, spec.action);
         }
 
@@ -393,7 +396,7 @@ impl ApiTool {
             Ok(response) => {
                 // 只有成功才计入重复/跨群规则；失败重试不被自己的记录挡住。
                 if let (Some(action_gate), Some(chat), Some(view)) =
-                    (&self.action_gate, chat, &checked)
+                    (&self.action_gate, chat.as_ref(), &checked)
                 {
                     action_gate.note_send(view, &chat.to_string());
                 }

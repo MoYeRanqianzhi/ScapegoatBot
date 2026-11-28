@@ -23,10 +23,11 @@ use crate::agent::{
     AgentEvent, AgentLoop, AgentMessage, FallbackProvider, LoopConfig, LoopOutcome, SteeringQueue,
     TurnEvidence,
 };
+use crate::chat::ChatId;
 use crate::config::{AgentMode, GateMode};
 use crate::prompt::{self, RuntimeContext};
 use crate::providers::{Provider, ProviderSlot, SharedProviderSlot, SystemBlock, ThinkingOptions};
-use crate::qq::event::{ChatId, QqMessage};
+use crate::qq::event::QqMessage;
 use crate::qq::{QqClient, format};
 use crate::security::gate::Gate;
 use crate::session::SessionStore;
@@ -362,7 +363,7 @@ impl Runner {
     async fn fire_hooks(
         &self,
         event: crate::config::HookEvent,
-        chat: Option<ChatId>,
+        chat: Option<&ChatId>,
         detail: Option<&str>,
     ) -> crate::agent::hooks::HookOutcome {
         let outcome = crate::agent::hooks::fire(&self.config.event_hooks, event, chat);
@@ -379,7 +380,7 @@ impl Runner {
                     .collect::<String>()
             );
             if let Err(error) = qq
-                .send_text(ChatId::Private(self.config.master_qq), &body, None)
+                .send_text(ChatId::qq_private(self.config.master_qq), &body, None)
                 .await
             {
                 warn!(%error, ?event, "cannot deliver a hook notification");
@@ -389,7 +390,7 @@ impl Runner {
     }
 
     /// 某个事件的 `inject_context` 文本（`path` 从 VFS 读取）。
-    fn hook_context(&self, event: crate::config::HookEvent, chat: Option<ChatId>) -> Vec<String> {
+    fn hook_context(&self, event: crate::config::HookEvent, chat: Option<&ChatId>) -> Vec<String> {
         crate::agent::hooks::injected(&self.config.event_hooks, event, chat, &self.deps.vfs)
     }
 
@@ -428,7 +429,7 @@ impl Runner {
     }
 
     /// 组装运行上下文。
-    fn runtime_context(&self, chat: ChatId, sessions: &SessionStore) -> RuntimeContext {
+    fn runtime_context(&self, chat: &ChatId, sessions: &SessionStore) -> RuntimeContext {
         let inbox = self
             .deps
             .messages
@@ -570,10 +571,10 @@ impl Runner {
         steering_rx: &mut mpsc::UnboundedReceiver<QqMessage>,
         unanswered: &mut usize,
     ) -> Result<()> {
-        if self.new_turns_paused(input.chat) {
+        if self.new_turns_paused(&input.chat) {
             return Ok(());
         }
-        let chat = input.chat;
+        let chat = &input.chat;
         let turn_lock = Arc::clone(&self.turn_lock);
         let _turn_guard = turn_lock.lock().await;
         self.discard_context_if_flagged().await;
@@ -656,7 +657,7 @@ impl Runner {
     /// （循环期间并入上下文的块已经实时写进 turn buffer）。
     async fn drive_turn(
         &self,
-        chat: ChatId,
+        chat: &ChatId,
         working: &mut Vec<AgentMessage>,
         prompts: Vec<AgentMessage>,
         evidence: TurnEvidence,
@@ -730,7 +731,7 @@ impl Runner {
     /// `new_blocks` 是本回合要落盘的块（不含 runtime / pending 提示）。
     async fn commit_turn(
         &self,
-        chat: ChatId,
+        chat: &ChatId,
         journal: journal::TurnJournal,
         sessions: &Arc<SessionStore>,
         history: &Arc<Mutex<Vec<AgentMessage>>>,
@@ -1058,10 +1059,10 @@ mod tests {
         }
     }
 
-    fn inbound(chat: ChatId, id: i64, text: &str) -> crate::qq::event::QqMessage {
+    fn inbound(chat: &ChatId, id: i64, text: &str) -> crate::qq::event::QqMessage {
         crate::qq::event::QqMessage {
             message_id: id,
-            chat,
+            chat: chat.clone(),
             sender: Sender {
                 qq: Some(10001),
                 nickname: "Alice".to_owned(),
@@ -1232,15 +1233,15 @@ mod tests {
         .await
         .unwrap();
 
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
         // 生产路径里消息先由事件循环落库；这里复现同一步骤。
-        let incoming = inbound(chat, 42, "hi");
+        let incoming = inbound(&chat, 42, "hi");
         messages.append(&incoming).unwrap();
         let (_tx, rx) = mpsc::unbounded_channel();
         runner
             .handle(
                 TurnInput {
-                    chat,
+                    chat: chat.clone(),
                     messages: vec![incoming],
                     dropped: 0,
                 },
@@ -1257,7 +1258,7 @@ mod tests {
         }
 
         // 发送被记录为 self。
-        let recent = messages.recent(chat, 10).unwrap();
+        let recent = messages.recent(&chat, 10).unwrap();
         assert!(
             recent
                 .iter()
@@ -1399,13 +1400,13 @@ mod tests {
         .await
         .unwrap();
 
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
         let (_tx, rx) = mpsc::unbounded_channel();
         runner
             .handle(
                 TurnInput {
-                    chat,
-                    messages: vec![inbound(chat, 1, "hi")],
+                    chat: chat.clone(),
+                    messages: vec![inbound(&chat, 1, "hi")],
                     dropped: 0,
                 },
                 rx,
@@ -1430,14 +1431,14 @@ mod tests {
         // ESTOP 让回合在开始前就被跳过。
         std::fs::write(dir.path().join("ESTOP"), b"").unwrap();
 
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
         let (tx, rx) = mpsc::unbounded_channel();
-        tx.send(inbound(chat, 2, "steering survives")).unwrap();
+        tx.send(inbound(&chat, 2, "steering survives")).unwrap();
         let unanswered = runner
             .handle(
                 TurnInput {
-                    chat,
-                    messages: vec![inbound(chat, 1, "hi")],
+                    chat: chat.clone(),
+                    messages: vec![inbound(&chat, 1, "hi")],
                     dropped: 0,
                 },
                 rx,
@@ -1485,13 +1486,13 @@ mod tests {
             20_000,
         )
         .await;
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
         let (tx, rx) = mpsc::unbounded_channel();
         let unanswered = runner
             .handle(
                 TurnInput {
-                    chat,
-                    messages: vec![inbound(chat, 1, "hi")],
+                    chat: chat.clone(),
+                    messages: vec![inbound(&chat, 1, "hi")],
                     dropped: 0,
                 },
                 rx,
@@ -1500,7 +1501,7 @@ mod tests {
             .expect_ok();
         assert_eq!(unanswered, 0);
         // 回合结束后发送一定失败：队列据此把消息留在 pending。
-        assert!(tx.send(inbound(chat, 2, "too late")).is_err());
+        assert!(tx.send(inbound(&chat, 2, "too late")).is_err());
     }
 
     /// 回合提前结束时，循环已经取出、但还没进入上下文的 steering 消息交还队列。
@@ -1528,14 +1529,14 @@ mod tests {
             20_000,
         )
         .await;
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
         let (tx, rx) = mpsc::unbounded_channel();
-        tx.send(inbound(chat, 2, "are you there?")).unwrap();
+        tx.send(inbound(&chat, 2, "are you there?")).unwrap();
         let unanswered = runner
             .handle(
                 TurnInput {
-                    chat,
-                    messages: vec![inbound(chat, 1, "hi")],
+                    chat: chat.clone(),
+                    messages: vec![inbound(&chat, 1, "hi")],
                     dropped: 0,
                 },
                 rx,
@@ -2302,8 +2303,8 @@ mod tests {
         .await
         .unwrap();
 
-        let chat = ChatId::Group(1);
-        let incoming = inbound(chat, 7, "new message");
+        let chat = ChatId::qq_group(1);
+        let incoming = inbound(&chat, 7, "new message");
         messages.append(&incoming).unwrap();
         let (_tx, rx) = mpsc::unbounded_channel();
         runner
@@ -2512,7 +2513,7 @@ mod tests {
     }
 
     async fn one_turn(runner: &Arc<Runner>, chat: ChatId) {
-        let incoming = inbound(chat, 1, "hello");
+        let incoming = inbound(&chat, 1, "hello");
         let (_tx, rx) = mpsc::unbounded_channel();
         runner
             .handle(
@@ -2536,7 +2537,7 @@ mod tests {
             findings: vec!["followed a rule change".to_owned()],
         })
         .await;
-        one_turn(&runner, ChatId::Group(1)).await;
+        one_turn(&runner, ChatId::qq_group(1)).await;
         assert!(gate.hold_active());
     }
 
@@ -2551,13 +2552,13 @@ mod tests {
             findings: Vec::new(),
         })
         .await;
-        one_turn(&runner, ChatId::Group(1)).await;
+        one_turn(&runner, ChatId::qq_group(1)).await;
         assert!(gate.hold_active());
         let poisoned = runner.deps.sessions.current().unwrap().file;
         assert!(!runner.history.lock().await.is_empty());
 
         // 下一回合照常运行，但先换到新分段；旧分段留档。
-        one_turn(&runner, ChatId::Group(1)).await;
+        one_turn(&runner, ChatId::qq_group(1)).await;
         let fresh = runner.deps.sessions.current().unwrap().file;
         assert_ne!(poisoned, fresh);
         assert!(
@@ -2641,7 +2642,7 @@ mod tests {
     /// 时不带——它没进上下文，模型不知道主人说了什么。
     #[tokio::test]
     async fn a_blocked_batch_carries_no_owner_intent() {
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
         let block = crate::config::EventHookConfig {
             event: crate::config::HookEvent::MessageReceived,
             action: crate::config::HookAction::Block,
@@ -2688,13 +2689,13 @@ mod tests {
             )
             .await;
             // 测试里的主人就是 10000（`runner_with_hooks` 的 `owner_qq`）。
-            let mut from_owner = inbound(chat, 1, "rename the group");
+            let mut from_owner = inbound(&chat, 1, "rename the group");
             from_owner.sender.qq = Some(10000);
             let (_tx, rx) = mpsc::unbounded_channel();
             runner
                 .handle(
                     TurnInput {
-                        chat,
+                        chat: chat.clone(),
                         messages: vec![from_owner],
                         dropped: 0,
                     },
@@ -2749,15 +2750,15 @@ mod tests {
     #[tokio::test]
     async fn an_inbound_batch_enters_the_transcript_and_the_history_together() {
         let (runner, _dir) = plain_runner().await;
-        let chat = ChatId::Group(1);
+        let chat = ChatId::qq_group(1);
         // 第一条消息能写进去，第二条写不进去。
         fail_transcript_at(&runner, 2);
         let (_tx, rx) = mpsc::unbounded_channel();
         let report = runner
             .handle(
                 TurnInput {
-                    chat,
-                    messages: vec![inbound(chat, 1, "first"), inbound(chat, 2, "second")],
+                    chat: chat.clone(),
+                    messages: vec![inbound(&chat, 1, "first"), inbound(&chat, 2, "second")],
                     dropped: 0,
                 },
                 rx,
@@ -2783,8 +2784,8 @@ mod tests {
         runner
             .handle(
                 TurnInput {
-                    chat,
-                    messages: vec![inbound(chat, 1, "first"), inbound(chat, 2, "second")],
+                    chat: chat.clone(),
+                    messages: vec![inbound(&chat, 1, "first"), inbound(&chat, 2, "second")],
                     dropped: 0,
                 },
                 rx,
@@ -2842,8 +2843,8 @@ mod tests {
         }
         let (runner, _gate, _dir) = runner_with(None, script, 6_000, 1_500).await;
         for id in 1..=300 {
-            let chat = ChatId::Group(1);
-            let incoming = inbound(chat, id, "hello");
+            let chat = ChatId::qq_group(1);
+            let incoming = inbound(&chat, id, "hello");
             let (_tx, rx) = mpsc::unbounded_channel();
             runner
                 .handle(

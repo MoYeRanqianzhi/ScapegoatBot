@@ -18,9 +18,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::Timestamp;
 
+use crate::chat::{ChannelName, ChatId};
 use crate::config::models::ModelsFile;
 use crate::config::{LoadedConfig, SbotConfig};
-use crate::qq::event::{ChatId, QqMessage};
+use crate::qq::event::QqMessage;
 use crate::qq::format;
 use crate::security::gate::Gate;
 use crate::session::SessionStore;
@@ -350,7 +351,7 @@ impl Views {
     }
 
     /// 当前 `[agent].receive_scopes` 是否允许读取该 chat。
-    pub(super) fn receive_allows(&self, chat: ChatId) -> bool {
+    pub(super) fn receive_allows(&self, chat: &ChatId) -> bool {
         let chat = chat.to_string();
         self.context
             .receive_scopes
@@ -359,7 +360,7 @@ impl Views {
     }
 
     /// 越界读取按 NotFound 处理，不泄露该 chat 是否存在。
-    pub(super) fn ensure_receive(&self, chat: ChatId) -> Result<(), VfsError> {
+    pub(super) fn ensure_receive(&self, chat: &ChatId) -> Result<(), VfsError> {
         if self.receive_allows(chat) {
             Ok(())
         } else {
@@ -387,8 +388,8 @@ impl Views {
                     return Err(PathError::QueryNotSupported(path.to_string()).into());
                 }
                 let chat = parse_chat_segment(chat)?;
-                self.ensure_receive(chat)?;
-                self.dismiss_one(chat, parse_message_file(path, id)?)
+                self.ensure_receive(&chat)?;
+                self.dismiss_one(&chat, parse_message_file(path, id)?)
             }
             [root] if root == "inbox" => {
                 let Some(query) = target.query.as_ref().filter(|query| query.filter.is_some())
@@ -530,14 +531,22 @@ fn chat_from(scope: &str, peer: &str) -> Result<ChatId, VfsError> {
         .parse()
         .map_err(|_| VfsError::NotFound(format!("/messages/{scope}/{peer}")))?;
     Ok(if scope == "groups" {
-        ChatId::Group(peer)
+        ChatId::qq_group(peer)
     } else {
-        ChatId::Private(peer)
+        ChatId::qq_private(peer)
     })
 }
 
 fn parse_chat_segment(segment: &str) -> Result<ChatId, VfsError> {
-    ChatId::parse(segment).ok_or_else(|| VfsError::NotFound(format!("/inbox/{segment}")))
+    let chat =
+        ChatId::parse(segment).ok_or_else(|| VfsError::NotFound(format!("/inbox/{segment}")))?;
+    if chat.channel() != &ChannelName::QQ {
+        return Err(VfsError::NotFound(format!(
+            "unknown channel {:?}",
+            chat.channel().as_str()
+        )));
+    }
+    Ok(chat)
 }
 
 /// `/inbox/<chat>/<message_id>.md` 的文件名 → 消息 id；不是数字就是不存在的文件。
@@ -687,10 +696,10 @@ mod tests {
         (views, dir)
     }
 
-    fn message(chat: crate::qq::event::ChatId, id: i64, text: &str) -> crate::qq::event::QqMessage {
+    fn message(chat: &ChatId, id: i64, text: &str) -> crate::qq::event::QqMessage {
         crate::qq::event::QqMessage {
             message_id: id,
-            chat,
+            chat: chat.clone(),
             sender: crate::qq::event::Sender {
                 qq: Some(10001),
                 nickname: "Alice".to_owned(),
@@ -710,12 +719,15 @@ mod tests {
     #[tokio::test]
     async fn searching_inbox_does_not_clear_unread() {
         let (views, _dir) = views();
-        let chat = crate::qq::event::ChatId::Group(42);
+        let chat = crate::chat::ChatId::qq_group(42);
         views
             .messages
-            .append(&message(chat, 1, "hello there"))
+            .append(&message(&chat, 1, "hello there"))
             .unwrap();
-        assert_eq!(views.messages.unread_counts().unwrap(), vec![(chat, 1)]);
+        assert_eq!(
+            views.messages.unread_counts().unwrap(),
+            vec![(chat.clone(), 1)]
+        );
 
         let regex = regex::Regex::new("zzz-no-match").unwrap();
         let (matches, skipped) = views
@@ -740,7 +752,7 @@ mod tests {
     }
 
     /// 2026-11-05 本地正午起每条间隔一秒：同一天、顺序确定。
-    fn day_message(chat: ChatId, id: i64, text: &str) -> QqMessage {
+    fn day_message(chat: &ChatId, id: i64, text: &str) -> QqMessage {
         use jiff::{civil::date, tz::TimeZone};
         let mut message = message(chat, id, text);
         message.time = date(2026, 11, 5)
@@ -758,15 +770,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn inbox_chat_segment_rejects_an_unknown_channel() {
+        // 路由已按 `/` 切分；这里只测试会话段解析器自身的渠道检查。
+        assert_eq!(
+            parse_chat_segment("x/group:1"),
+            Err(VfsError::NotFound(r#"unknown channel "x""#.to_owned())),
+        );
+    }
+
     #[tokio::test]
     async fn qq_message_and_inbox_paths_are_legacy_compatible() {
         let (views, _dir) = views();
         for (chat, id, body) in [
-            (ChatId::Group(9), 1, "nine"),
-            (ChatId::Group(10), 2, "ten"),
-            (ChatId::Private(7), 3, "private"),
+            (ChatId::qq_group(9), 1, "nine"),
+            (ChatId::qq_group(10), 2, "ten"),
+            (ChatId::qq_private(7), 3, "private"),
         ] {
-            views.messages.append(&day_message(chat, id, body)).unwrap();
+            views
+                .messages
+                .append(&day_message(&chat, id, body))
+                .unwrap();
         }
 
         // 根目录沿用 SQLite 的文本排序，不是按 ChatId 数值比较的顺序。
@@ -814,9 +838,15 @@ mod tests {
     #[tokio::test]
     async fn stat_describes_dynamic_files_and_directories_without_reading() {
         let (views, _dir) = views();
-        let chat = ChatId::Group(42);
-        views.messages.append(&day_message(chat, 1, "one")).unwrap();
-        views.messages.append(&day_message(chat, 2, "two")).unwrap();
+        let chat = ChatId::qq_group(42);
+        views
+            .messages
+            .append(&day_message(&chat, 1, "one"))
+            .unwrap();
+        views
+            .messages
+            .append(&day_message(&chat, 2, "two"))
+            .unwrap();
 
         // 视图根：能列举就是目录，大小是条目数。
         let root = views
@@ -841,7 +871,7 @@ mod tests {
             assert_eq!(entry.kind, "text", "{file}");
         }
         // 已读消息不在父目录列举里，仍可 Stat。
-        views.messages.mark_read(chat, &[1]).unwrap();
+        views.messages.mark_read(&chat, &[1]).unwrap();
         let read = views
             .stat(&VfsPath::parse("/inbox/group:42/1.md").unwrap())
             .await
@@ -867,11 +897,11 @@ mod tests {
     #[tokio::test]
     async fn inbox_reads_page_and_mark_only_what_they_show() {
         let (views, _dir) = views();
-        let chat = ChatId::Group(42);
+        let chat = ChatId::qq_group(42);
         for id in 1..=5 {
             views
                 .messages
-                .append(&day_message(chat, id, &format!("msg-{id}")))
+                .append(&day_message(&chat, id, &format!("msg-{id}")))
                 .unwrap();
         }
         let first = text(
@@ -887,7 +917,10 @@ mod tests {
         );
         assert!(!first.contains("msg-3"), "{first}");
         assert!(first.contains("3 more unread"), "{first}");
-        assert_eq!(views.messages.unread_counts().unwrap(), vec![(chat, 3)]);
+        assert_eq!(
+            views.messages.unread_counts().unwrap(),
+            vec![(chat.clone(), 3)]
+        );
 
         // offset 跳过未读里的前几条，被跳过的不标记。
         let skipped = text(
@@ -921,14 +954,14 @@ mod tests {
     #[tokio::test]
     async fn message_days_support_paging_and_state_filters() {
         let (views, _dir) = views();
-        let chat = ChatId::Group(42);
+        let chat = ChatId::qq_group(42);
         for id in 1..=4 {
             views
                 .messages
-                .append(&day_message(chat, id, &format!("day-{id}")))
+                .append(&day_message(&chat, id, &format!("day-{id}")))
                 .unwrap();
         }
-        views.messages.mark_read(chat, &[1, 2]).unwrap();
+        views.messages.mark_read(&chat, &[1, 2]).unwrap();
         let day = "/messages/groups/42/2026-11/05.md";
 
         // 扫描（Grep / Stat 的读法）给出全部、不分页、不标记。
@@ -1007,12 +1040,12 @@ mod tests {
             self_id: 999,
             ..ViewContext::default()
         });
-        let chat = ChatId::Group(42);
-        let mut other = day_message(chat, 1, "for someone else");
+        let chat = ChatId::qq_group(42);
+        let mut other = day_message(&chat, 1, "for someone else");
         other.segments.push(crate::qq::event::Segment::At {
             qq: "555".to_owned(),
         });
-        let mut mine = day_message(chat, 2, "for me");
+        let mut mine = day_message(&chat, 2, "for me");
         mine.segments.push(crate::qq::event::Segment::At {
             qq: "999".to_owned(),
         });
@@ -1033,16 +1066,16 @@ mod tests {
     #[tokio::test]
     async fn dismissing_with_a_query_handles_one_page() {
         let (views, _dir) = views();
-        let chat = ChatId::Group(42);
+        let chat = ChatId::qq_group(42);
         for id in 1..=3 {
             views
                 .messages
-                .append(&day_message(chat, id, &format!("x-{id}")))
+                .append(&day_message(&chat, id, &format!("x-{id}")))
                 .unwrap();
         }
         views
             .messages
-            .append(&day_message(ChatId::Group(7), 9, "x-other"))
+            .append(&day_message(&ChatId::qq_group(7), 9, "x-other"))
             .unwrap();
         // 根目录不带 filter 拒绝；带 filter 时只处理一页并报告剩余。
         assert!(views.dismiss(&target("/inbox")).is_err());
@@ -1066,7 +1099,7 @@ mod tests {
         assert_eq!(rest.count, 1);
         assert_eq!(
             views.messages.unread_counts().unwrap(),
-            vec![(ChatId::Group(7), 1)]
+            vec![(ChatId::qq_group(7), 1)]
         );
     }
 
@@ -1313,10 +1346,10 @@ mod tests {
     async fn searching_message_history_is_budgeted() {
         use jiff::{civil::date, tz::TimeZone};
         let (views, _dir) = views();
-        let chat = crate::qq::event::ChatId::Group(42);
+        let chat = crate::chat::ChatId::qq_group(42);
         // 三天，每天一条。
         for (id, day) in [(1, 3), (2, 4), (3, 5)] {
-            let mut stored = message(chat, id, &format!("needle on day {day}"));
+            let mut stored = message(&chat, id, &format!("needle on day {day}"));
             stored.time = date(2026, 11, day)
                 .at(12, 0, 0, 0)
                 .to_zoned_datetime(TimeZone::system())
@@ -1490,10 +1523,10 @@ mod tests {
         let (views, _dir) = views();
         let store = views.messages_store();
         store
-            .append(&message(crate::qq::event::ChatId::Group(1), 1, "one"))
+            .append(&message(&crate::chat::ChatId::qq_group(1), 1, "one"))
             .unwrap();
         store
-            .append(&message(crate::qq::event::ChatId::Group(2), 2, "two"))
+            .append(&message(&crate::chat::ChatId::qq_group(2), 2, "two"))
             .unwrap();
 
         let scoped = views.with_context(ViewContext {
@@ -1515,7 +1548,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(!scoped.receive_allows(crate::qq::event::ChatId::Group(2)));
-        assert!(scoped.receive_allows(crate::qq::event::ChatId::Group(1)));
+        assert!(!scoped.receive_allows(&crate::chat::ChatId::qq_group(2)));
+        assert!(scoped.receive_allows(&crate::chat::ChatId::qq_group(1)));
     }
 }

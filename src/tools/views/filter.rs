@@ -147,7 +147,7 @@ mod tests {
         all.extend(segments);
         QqMessage {
             message_id: 1,
-            chat: ChatId::Group(42),
+            chat: ChatId::qq_group(42),
             sender: Sender {
                 qq: Some(10001),
                 nickname: "Alice".to_owned(),
