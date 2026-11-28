@@ -133,30 +133,30 @@ agent 不直接接触宿主文件系统。它看到一个 POSIX 风格的虚拟�
 hold、发送范围、主人保护、子代理限制都按这些属性与“谁来执行”判断。现有的命名空间：
 
 - `napcat.*`：经 NapCat 执行的 QQ 操作，唯一会被别人看到的动作。hold 期间全部拒绝。
-- `local.*`：sbot 进程自己执行的动作（图片处理、下载），hold 期间照常可用。下载会访问外网
+- `native.*`：sbot 进程自己执行的动作（图片处理、下载），hold 期间照常可用。下载会访问外网
   （`reach = external_read`），图片处理读写 VFS 并读取本机字体。
-  - `local.media.image.*`（本地工具 → 媒体 → 图片）：`info`、`transform`（裁剪/任意角度
+  - `native.media.image.*`（sbot 自己执行 → 媒体 → 图片）：`info`、`transform`（裁剪/任意角度
     旋转/缩放/缩略）、`convert`（PNG/JPEG/WebP，quality 只作用于 JPEG）、`text`（字体、
     位置、颜色、透明度）、`fonts`（列出系统字体）。不内置字体，`text` 使用系统安装的字体，
     一次画一行（不排版，带换行的文字被拒绝）。不指定 `font` 时自动挑一个画得出整段文字的
     已安装字体；指定的字体缺字时报错并列出画不出的字符，不会画成方块。没有字体时 `fonts`
     返回空列表，`text` 返回明确错误。
-  - `local.net.download`：`{url, path, max_bytes?}`，把 HTTP(S) 内容下载到 VFS。只连公网
+  - `native.net.download`：`{url, path, max_bytes?}`，把 HTTP(S) 内容下载到 VFS。只连公网
     地址（SSRF 防护、域名允许/阻止、重定向逐跳校验），大小受 `[tools.download].max_bytes`
     限制；边收边加密暂存，不把整个文件留在内存里。文本类型（`text/*`、JSON、XML、JS）且
     不超过文本上限、是合法 UTF-8 时存成文本节点；`image/*`、`audio/*`、`video/*` 分别存成
     图片、音频、视频节点；其余存成二进制。
 - `agent.*`：`status`、`resume`、`quarantine`、`compact`、`clear_context`。只有主代理能用
   （上下文与 hold 属于主代理，子代理调用会被拒绝）。
-- `api.*`：`list`（`namespace` 按层级前缀过滤，如 `local.media`；另有分类/关键词/分页）、
+- `api.*`：`list`（`namespace` 按层级前缀过滤，如 `native.media`；另有分类/关键词/分页）、
   `help`（单个 action 的 schema、属性与示例）。
 
 `Read` 读取 VFS 图片时会把图片作为 tool result 的 image attachment 交给 provider。
-`local.media.image.*` 的结果只是一段 JSON（输出文件的路径与尺寸），要看处理后的图片再
+`native.media.image.*` 的结果只是一段 JSON（输出文件的路径与尺寸），要看处理后的图片再
 `Read` 输出文件。图片附件会随 transcript 持久化，重启后仍可恢复（受 3.5 MB / MIME 限制）。
 超过 3.5 MB 的图片先缩成 JPEG（最长边从 2000px 起逐级缩小到 512px，还放不下就只返回一段
 文字说明）；超过 64 MB 或单边超过 8192px 的图片不解码。解码与编码在阻塞
-线程池里进行，`Read`、`local.media.image.*` 与 MCP 截图共用这一组上限。`API` 的响应若包含 `base64` / `image` 字段，也会自动
+线程池里进行，`Read`、`native.media.image.*` 与 MCP 截图共用这一组上限。`API` 的响应若包含 `base64` / `image` 字段，也会自动
 转成图片附件，而不是只把 JSON 塞进文本。
 
 目标为 owner/master 的踢人/禁言等动作无条件拒绝。图片动作的限制：`text` 最多 1000 个字符、
@@ -201,7 +201,7 @@ notice/request/meta/unknown 原始事件（正文已解密）。
   内置工具的名字（没有 `MCP`），区分大小写；写了不认识的名字，`spawn` 这个定义时直接报错
   （`lists unknown tools`，并列出能写的名字），不会启动一个少了工具的子代理。子代理用的模型始终是主 agent
   当前的模型，不能单独指定。
-- 工具集强制是父代理的子集。子代理的 `API` 默认只有 `local.*` 与 `api.*`，不能做任何 QQ
+- 工具集强制是父代理的子集。子代理的 `API` 默认只有 `native.*` 与 `api.*`，不能做任何 QQ
   操作（`napcat.*` 的查询也不行）；只有自定义定义写了 `allow_send: true` 才拿到完整的
   `API`。`agent.*` 对任何子代理都拒绝。`general` 的工具：`Read`/`LS`/`Stat`/`Glob`/`Grep`、
   `Write`/`Edit`/`MV`/`CP`/`Mkdir`、`API`、`WebSearch`/`WebFetch`、`Monitor`（没有 `RM`）；
@@ -209,7 +209,7 @@ notice/request/meta/unknown 原始事件（正文已解密）。
   provider 执行的服务端工具：`WebSearch` / `WebFetch` 走服务端时，子代理没有这两个工具。
 - 子代理（包括自定义定义）**不能**：写 `/config`、`/config.toml`、`/MEMORY.md`、`/memory`、
   `/USER.md`、`/AGENTS.md`、`/agents`、`/hooks`（`Write`/`Edit`/`MV`/`CP`/`Mkdir` 与 `API`
-  的 `local.*` 输出都拒绝），删除任何东西（`RM`、`MV` 进 `/trash`，也包括忽略收件箱里的
+  的 `native.*` 输出都拒绝），删除任何东西（`RM`、`MV` 进 `/trash`，也包括忽略收件箱里的
   消息）。要改这些就写进结果，
   由主代理决定。
 - 子代理用 `Monitor add` 建的 monitor 只投给它自己（`deliver.to` 省略或写自己的 id）。

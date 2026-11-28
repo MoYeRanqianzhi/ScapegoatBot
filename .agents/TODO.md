@@ -50,7 +50,6 @@ CHANGELOG；Codex 写代码与测试、跑检查，并且边做边把决定记�
 - [ ] **命名与可扩展性，A – E 全做**（用户选“按设计稿全做”）。设计、每步的边界与验证方式在
       [`plan/2026-11-17-channels-and-custom-actions.md`](plan/2026-11-17-channels-and-custom-actions.md)。
       每一步单独提交、单独验证；每一步都同步改 `skills/`，C 另加讲适配器的 skill。
-  - [ ] B `local.*` → `native.*`（不保留旧名）
   - [ ] C 适配器进程提供自定义 action + 对应的 skill 与示例
   - [ ] D `[napcat].enabled = false`
   - [ ] E 渠道抽象、带渠道的会话标识、适配器渠道（动手前先把 E 的细节设计补进设计稿）
@@ -115,5 +114,5 @@ CHANGELOG；Codex 写代码与测试、跑检查，并且边做边把决定记�
       `https://` 再下载，未在真实 NapCat 上验证）、`get_msg` / `get_forward_msg`。
 - [ ] 发出媒体：`base64://` 在真实 NapCat 上可发；私聊回声带 `target_id`。
 - [ ] 发送账本：真实 `message_sent` 回声的形状与到达时序（先于/后于响应）。
-- [ ] `local.media.image.text` / `.fonts`：Windows 与 CI 的 Linux / macOS runner 上测过；hw1 没装
+- [ ] `native.media.image.text` / `.fonts`：Windows 与 CI 的 Linux / macOS runner 上测过；hw1 没装
       系统字体，那里 `.fonts` 为空、`.text` 报错（不内置字体是用户的决定）。

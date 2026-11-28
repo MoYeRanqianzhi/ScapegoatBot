@@ -164,7 +164,7 @@ access token 在 `auth.json`，不在这里。
 | `max_schema_tokens` | 12000 | 全部工具定义的预算；超出时把过长的描述截短 |
 
 - `download`：`allowed_domains` / `blocked_domains` / `max_bytes`，约束 `API` 的
-  `local.net.download`（同一套域名与体积限制也用于 `WebFetch` 的本地抓取）。
+  `native.net.download`（同一套域名与体积限制也用于 `WebFetch` 的本地抓取）。
 - `web_search` / `web_fetch`：`backend`、`base_url`、`count` / `max_content_tokens`。
   `backend` 四选一：
   - `auto`（默认）：模型声明了服务端工具（`capabilities` 里的 `server_tools.*`）而且协议

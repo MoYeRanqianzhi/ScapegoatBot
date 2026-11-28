@@ -20,6 +20,10 @@
   - 数据库的 `compaction_checkpoints` 表（迁移 14，自动执行，schema 升到 v14）。它存的是压缩
     摘要的副本，没有任何代码读它；摘要本身在新会话分段的首行，不受影响。迁移只往前走：
     升级后的数据库不能交回旧版本使用。
+- `API` 里 sbot 自己执行的动作从 `local.*` 改名为 `native.*`：`native.media.image.*`（`info`、
+  `transform`、`convert`、`text`、`fonts`）与 `native.net.download`。旧名字不保留：调用
+  `local.…` 会失败，报错里给出新名字（`was renamed to "native.…"`）。agent 自己写在 VFS 里的
+  技能、笔记、`/AGENTS.md` 如果提到旧名字，让它照报错改过来即可。
 - 时间库从 chrono 换成 jiff（chrono 已宣布停止维护，RUSTSEC-2026-0543）。磁盘上的格式都没有
   变：数据库与归档里的时间戳、会话与消息的文件名、定时器的上次触发时间照旧读写。唯一读不出的
   是年份大于 9999 的消息行——只有 NapCat 发来损坏的时间戳才会写出这种行（见下面“修复”）；读到
