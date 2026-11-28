@@ -41,8 +41,8 @@ macro_rules! doc {
     };
 }
 
-/// 全部内嵌文档，按“先入口、再部署、使用、运维”的阅读顺序排列；每个 skill 的 `SKILL.md`
-/// 排在它的参考文件前面。
+/// 全部内嵌文档，按“先入口、再部署、使用、运维，最后是给 agent 加动作的适配器”的阅读顺序
+/// 排列；每个 skill 的 `SKILL.md` 排在它的参考文件前面。
 ///
 /// 这张表必须与 `skills/` 目录一一对应：测试会把两边互相比对，新增或删除文件而没有改这里
 /// 会失败。
@@ -58,6 +58,9 @@ static DOCS: &[Doc] = &[
     doc!("sbot-operate", "references/limits.md"),
     doc!("sbot-operate", "references/security.md"),
     doc!("sbot-operate", "references/troubleshooting.md"),
+    doc!("sbot-adapters", "SKILL.md"),
+    doc!("sbot-adapters", "references/protocol.md"),
+    doc!("sbot-adapters", "references/adapter_echo.py"),
 ];
 
 /// skill 正文的文件名。

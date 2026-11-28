@@ -13,7 +13,7 @@ use scapegoat_bot::tools::{Tool, ToolContext, api::ApiTool};
 use scapegoat_bot::vfs::{quota::Limits, sqlite::VfsStore};
 use serde_json::{Value, json};
 
-const EXAMPLE: &str = include_str!("../examples/adapter_echo.py");
+const EXAMPLE: &str = include_str!("../skills/sbot-adapters/references/adapter_echo.py");
 
 // 只给测试记录收到的原始请求；特殊 echo 回完后杀掉的也是此测试自己的 Python 进程。
 const TRACE_REQUESTS: &str = r#"
