@@ -1,4 +1,4 @@
-//! `API` 的 `local.media.image.*` 分支：VFS 内图片的检查、变换、编码与文字。
+//! `API` 的 `native.media.image.*` 分支：VFS 内图片的检查、变换、编码与文字。
 //!
 //! 只读写 VFS，不产生对外影响；字体来自系统字体库（`fontdb`），不内置字体。
 //! 解码、变换、编码都是 CPU 密集的同步工作，整个动作在阻塞线程池里跑
@@ -27,11 +27,11 @@ impl ApiTool {
         let params = params.clone();
         let ctx = ctx.clone();
         let outcome = crate::media::blocking(move || match action {
-            "local.media.image.info" => image_info(&params, &ctx),
-            "local.media.image.transform" => image_transform(&params, &ctx),
-            "local.media.image.convert" => image_convert(&params, &ctx),
-            "local.media.image.text" => image_text(&params, &ctx),
-            "local.media.image.fonts" => image_fonts(&params),
+            "native.media.image.info" => image_info(&params, &ctx),
+            "native.media.image.transform" => image_transform(&params, &ctx),
+            "native.media.image.convert" => image_convert(&params, &ctx),
+            "native.media.image.text" => image_text(&params, &ctx),
+            "native.media.image.fonts" => image_fonts(&params),
             other => ToolResult::error(format!("unsupported image action {other:?}")),
         })
         .await;
@@ -344,7 +344,7 @@ fn read_image(
     Ok((input.to_owned(), image, bytes))
 }
 
-/// `local.media.image.text` 一次最多绘制的字符数。
+/// `native.media.image.text` 一次最多绘制的字符数。
 const MAX_TEXT_CHARS: usize = 1000;
 
 /// 解析并检查输出路径：`out` 必须是合法 VFS 路径、扩展名是支持的图片格式。
@@ -531,7 +531,9 @@ fn pick_font(
 
     if let Some(name) = family {
         let id = preferred.ok_or_else(|| {
-            format!("font {name:?} is not installed; call local.media.image.fonts to list families")
+            format!(
+                "font {name:?} is not installed; call native.media.image.fonts to list families"
+            )
         })?;
         let missing: Vec<char> = with_font(database, id, |font| {
             chars
@@ -544,7 +546,7 @@ fn pick_font(
         if !missing.is_empty() {
             return Err(format!(
                 "font {name:?} cannot draw {}; choose another family \
-                 (local.media.image.fonts) or omit font to pick one automatically",
+                 (native.media.image.fonts) or omit font to pick one automatically",
                 list_chars(&missing)
             ));
         }
@@ -572,7 +574,7 @@ fn pick_font(
         "no fonts are installed on this system, so text cannot be drawn".to_owned()
     } else {
         "no installed font can draw every character of this text; split it and draw each part \
-         with a font that covers it (local.media.image.fonts lists families)"
+         with a font that covers it (native.media.image.fonts lists families)"
             .to_owned()
     })
 }

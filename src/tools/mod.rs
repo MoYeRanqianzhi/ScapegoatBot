@@ -165,7 +165,7 @@ pub struct ToolRegistry {
     views: Option<Arc<views::Views>>,
     /// 安全闸；`hold` 期间 API 的 `napcat.*` 分支与 `/config` 写入拒绝。
     gate: Option<Arc<crate::security::gate::Gate>>,
-    /// 不能做 QQ 操作的 `API` 副本（只有 `local.*` / `api.*`）；没有发送权限的子代理用。
+    /// 不能做 QQ 操作的 `API` 副本（只有 `native.*` / `api.*`）；没有发送权限的子代理用。
     local_api: Option<Arc<dyn Tool>>,
     /// 调用者身份，原样放进每次调用的 [`ToolContext::subagent`]；`None` = 主代理。
     subagent: Option<String>,
@@ -208,7 +208,7 @@ impl ToolRegistry {
         self
     }
 
-    /// 把 `API` 换成只允许 `local.*` / `api.*` 的副本（没有发送权限的子代理）。
+    /// 把 `API` 换成只允许 `native.*` / `api.*` 的副本（没有发送权限的子代理）。
     ///
     /// 这份注册表里没有 `API`（子代理的工具集不含它）时什么都不做；有 `API` 却没有副本可换
     /// 时把 `API` 去掉：宁可少一个工具，也不能把完整的发送能力留给不该有它的子代理。
@@ -227,7 +227,7 @@ impl ToolRegistry {
         self
     }
 
-    /// 注入安全闸；hold 由 API 的 `napcat.*` 分支与 `/config` 写入执行，`local.*`、Web、MCP 不受影响。
+    /// 注入安全闸；hold 由 API 的 `napcat.*` 分支与 `/config` 写入执行，`native.*`、Web、MCP 不受影响。
     pub(crate) fn with_gate(mut self, gate: Arc<crate::security::gate::Gate>) -> Self {
         self.gate = Some(gate);
         self

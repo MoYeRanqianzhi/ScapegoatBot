@@ -3,7 +3,7 @@
 //! 这里只有数据：action 名、参数 schema、执行者、影响范围、门禁属性与示例。执行逻辑在
 //! `tools/api.rs`；拆开是为了让 action 表与门禁/发送逻辑各自可读。
 //!
-//! `napcat.*`、`local.*`、`agent.*`、`api.*` 是分层命名空间。`executor` 声明谁来执行，
+//! `napcat.*`、`native.*`、`agent.*`、`api.*` 是分层命名空间。`executor` 声明谁来执行，
 //! `reach` 区分本机操作、外部读取和对外写入；例如下载从外部读取，但由本进程执行。
 //!
 //! `specs()` 是唯一事实来源：`api.list` / `api.help`、发送范围校验与
@@ -141,7 +141,7 @@ impl ActionSpec {
         self.action.split_once('.').map(|(ns, _)| ns).unwrap_or("")
     }
 
-    /// 是否属于某个命名空间或其下层，例如 `local.media` 包含 `local.media.image.info`。
+    /// 是否属于某个命名空间或其下层，例如 `native.media` 包含 `native.media.image.info`。
     pub fn in_namespace(&self, prefix: &str) -> bool {
         let prefix = prefix.trim_end_matches('.');
         self.action
@@ -702,17 +702,17 @@ fn specs_agent(list: &mut Vec<ActionSpec>) {
     }
 }
 
-/// `local.media.image.*`：本地工具 → 媒体 → 图片。
+/// `native.media.image.*`：本地工具 → 媒体 → 图片。
 fn specs_local_media_image(list: &mut Vec<ActionSpec>) {
     for (action, summary, params, example) in [
         (
-            "local.media.image.info",
+            "native.media.image.info",
             "Inspect an image in the VFS (dimensions, format, bytes).",
             json!({"path": {"type": "string"}}),
             r#"{"path":"/tmp/a.png"}"#,
         ),
         (
-            "local.media.image.transform",
+            "native.media.image.transform",
             "Crop, rotate by any angle, and/or resize an image in one pass.",
             json!({
                 "path": {"type": "string"},
@@ -731,13 +731,13 @@ fn specs_local_media_image(list: &mut Vec<ActionSpec>) {
             r#"{"path":"/tmp/a.jpg","out":"/tmp/a.png","crop":{"x":0,"y":0,"width":640,"height":640},"rotate":15,"max_width":800,"max_height":800}"#,
         ),
         (
-            "local.media.image.convert",
+            "native.media.image.convert",
             "Re-encode as PNG, JPEG or WebP based on the output extension; quality applies to JPEG.",
             json!({"path": {"type": "string"}, "out": {"type": "string"}, "quality": {"type": "number"}}),
             r#"{"path":"/tmp/a.png","out":"/tmp/a.jpg","quality":80}"#,
         ),
         (
-            "local.media.image.text",
+            "native.media.image.text",
             "Draw one line of text on an image at any position with font, size, color and opacity. Without font, an installed font that can draw the whole text is picked; a font that lacks some of the characters is an error naming them.",
             json!({
                 "path": {"type": "string"},
@@ -753,7 +753,7 @@ fn specs_local_media_image(list: &mut Vec<ActionSpec>) {
             r##"{"path":"/tmp/a.jpg","out":"/tmp/a-wm.jpg","text":"hello","font":"DejaVu Sans","x":24,"y":24,"size":48,"color":"#ffffff","opacity":0.8}"##,
         ),
         (
-            "local.media.image.fonts",
+            "native.media.image.fonts",
             "List installed font families (paths included when available).",
             json!({"query": {"type": "string"}, "limit": {"type": "number"}}),
             r#"{"query":"sans","limit":20}"#,
@@ -777,11 +777,11 @@ fn specs_local_media_image(list: &mut Vec<ActionSpec>) {
 }
 
 fn specs_local_net(list: &mut Vec<ActionSpec>) {
-    // ---- local.net ----
+    // ---- native.net ----
     // 类别是 `Media`：它和图片工具一样只在 VFS 里产生文件，不是会影响 QQ 的 `File`
     // （`File` 属于对外动作，会进门禁与发送范围检查）。
     list.push(ActionSpec {
-        action: "local.net.download",
+        action: "native.net.download",
         category: Category::Media,
         executor: Executor::Builtin(Builtin::Download),
         reach: Reach::ExternalRead,
@@ -949,7 +949,7 @@ mod tests {
                     wire: rest,
                 },
                 "agent" => Executor::Builtin(Builtin::AgentState),
-                "local" => match rest.split_once('.').map(|(segment, _)| segment) {
+                "native" => match rest.split_once('.').map(|(segment, _)| segment) {
                     Some("media") => Executor::Builtin(Builtin::Image),
                     Some("net") => Executor::Builtin(Builtin::Download),
                     _ => panic!("no local dispatch for {name}"),

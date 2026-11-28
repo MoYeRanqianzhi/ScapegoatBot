@@ -145,9 +145,9 @@ mod tests {
         assert!(!prompt.contains("cannot write `/AGENTS.md`"));
         assert!(!prompt.contains("a standing instruction in `/AGENTS.md`"));
         assert!(prompt.contains("You may edit it"));
-        // 没有独立的下载工具：下载是 `API` 的 `local.net.download`。
+        // 没有独立的下载工具：下载是 `API` 的 `native.net.download`。
         assert!(!prompt.contains("`Download`"));
-        assert!(prompt.contains("local.net.download"));
+        assert!(prompt.contains("native.net.download"));
         // 没有记忆工具：记忆是 agent 用文件工具维护的普通文件，提示词给出文件与索引行的格式。
         assert!(!prompt.contains("`Memory`"));
         assert!(prompt.contains("/memory/<slug>.md"));

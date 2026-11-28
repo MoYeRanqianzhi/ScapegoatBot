@@ -4,7 +4,7 @@
 //!
 //! 四个命名空间：
 //! - `napcat.*`：经 NapCat 网关转发的 OneBot 动作（QQ 操作）；
-//! - `local.*`：进程内置的图片处理（VFS 与本机字体）与从网络下载文件到 VFS；
+//! - `native.*`：进程内置的图片处理（VFS 与本机字体）与从网络下载文件到 VFS；
 //! - `agent.*`：主代理对自身状态的操作（status / resume / quarantine / compact / clear_context）；
 //! - `api.*`：对注册表本身的查询（list / help）。
 //!
@@ -94,7 +94,7 @@ pub struct ApiTool {
     event_hooks: Vec<crate::config::EventHookConfig>,
     /// 发送前下载 http(s) 媒体用的网络策略（只连公网）。
     media_net: NetPolicy,
-    /// `local.net.download` 的客户端与策略（`[tools.download]`）；`None` 时该动作报不可用。
+    /// `native.net.download` 的客户端与策略（`[tools.download]`）；`None` 时该动作报不可用。
     downloader: Option<Arc<Downloader>>,
 }
 
@@ -165,7 +165,7 @@ impl ApiTool {
         self
     }
 
-    /// 接入 `local.net.download`。主代理的副本与 `local_only` 副本共用同一个下载器。
+    /// 接入 `native.net.download`。主代理的副本与 `local_only` 副本共用同一个下载器。
     pub(crate) fn with_downloader(mut self, downloader: Arc<Downloader>) -> Self {
         self.downloader = Some(downloader);
         self
@@ -273,13 +273,13 @@ impl Tool for ApiTool {
          [{\"type\":\"reply\",\"data\":{\"id\":98765}},{\"type\":\"text\",\"data\":{\"text\":\"hello\"}}]. \
          Do not write CQ codes. Media segments take `file`: a VFS path, a public http(s) URL, or \
          base64:// data. During a hold every napcat.* call returns `Disabled during hold`.\n\n\
-         local.* — actions sbot runs itself. local.media.image.* inspects, transforms, \
-         re-encodes and draws text on images (system fonts only). local.net.download saves an \
+         native.* — actions sbot runs itself. native.media.image.* inspects, transforms, \
+         re-encodes and draws text on images (system fonts only). native.net.download saves an \
          http(s) URL into the VFS (public hosts only).\n\n\
          agent.* — operations on yourself; these never reach QQ and are always available to the \
          main agent: status, resume, quarantine, compact, clear_context. Subagents cannot call \
          them.\n\n\
-         api.* — read-only registry queries: api.list (namespace prefix such as `local.media`, \
+         api.* — read-only registry queries: api.list (namespace prefix such as `native.media`, \
          category, query, offset, limit) and api.help (action).\n\n\
          Sends return a message_id. Do not retry a send without checking whether it went out."
     }
@@ -314,6 +314,15 @@ impl Tool for ApiTool {
         }
 
         let Some(spec) = Self::spec(action) else {
+            // 只为已经注册的新名字给迁移提示；旧名字仍然不能执行。
+            if let Some(rest) = action.strip_prefix("local.")
+                && let Some(renamed) = Self::spec(&format!("native.{rest}"))
+            {
+                let new = renamed.action;
+                return ToolResult::error(format!(
+                    "unknown_action: {action:?} was renamed to {new:?}. Call {new:?} instead."
+                ));
+            }
             let candidates = suggestions(action);
             return ToolResult::error(format!(
                 "unknown_action: {action:?} is not registered.{}",
@@ -345,7 +354,7 @@ impl Tool for ApiTool {
                 other => ToolResult::error(format!("{other} is not implemented by this runtime")),
             },
             Executor::Channel { .. } if self.local_only => ToolResult::error(
-                "This subagent cannot perform QQ operations: only local.* and api.* are \
+                "This subagent cannot perform QQ operations: only native.* and api.* are \
                  available to it.",
             ),
             // napcat 的策略链顺序集中在本模块的 `policy` 子模块里。
@@ -374,7 +383,7 @@ impl ApiTool {
 
         let mut matching: Vec<&ActionSpec> = specs()
             .iter()
-            // `namespace` 按层级前缀匹配：`local`、`local.media`、`local.media.image` 都可以。
+            // `namespace` 按层级前缀匹配：`native`、`native.media`、`native.media.image` 都可以。
             .filter(|spec| namespace.is_none_or(|ns| spec.in_namespace(ns)))
             .filter(|spec| category.is_none_or(|kind| spec.category == kind))
             .filter(|spec| {
@@ -675,21 +684,21 @@ mod tests {
         assert!(value["total"].as_u64().unwrap() >= 3);
     }
 
-    /// 命名空间按层级前缀过滤；图片工具挂在 `local.media.image` 下，没有顶层 `image`。
+    /// 命名空间按层级前缀过滤；图片工具挂在 `native.media.image` 下，没有顶层 `image`。
     #[tokio::test]
     async fn api_list_namespace_is_a_hierarchical_prefix() {
         let tool = tool(None, None);
         for (prefix, total) in [
-            ("local", 6),
-            ("local.media", 5),
-            ("local.media.image", 5),
-            ("local.net", 1),
+            ("native", 6),
+            ("native.media", 5),
+            ("native.media.image", 5),
+            ("native.net", 1),
         ] {
             let result = call(&tool, "api.list", json!({"namespace": prefix, "limit": 50})).await;
             let value: Value = serde_json::from_str(&result.content).unwrap();
             assert_eq!(value["total"], total, "{prefix}: {}", result.content);
         }
-        for prefix in ["image", "local.med"] {
+        for prefix in ["image", "native.med"] {
             let result = call(&tool, "api.list", json!({"namespace": prefix})).await;
             let value: Value = serde_json::from_str(&result.content).unwrap();
             assert_eq!(value["total"], 0, "{prefix}: {}", result.content);
@@ -720,7 +729,7 @@ mod tests {
             ("napcat.send_group_msg", "external_write"),
             ("napcat.get_group_list", "external_read"),
             ("agent.status", "internal"),
-            ("local.net.download", "external_read"),
+            ("native.net.download", "external_read"),
         ] {
             let help = call(&tool, "api.help", json!({"action": action})).await;
             assert!(!help.is_error, "{}", help.content);
@@ -1427,7 +1436,7 @@ mod tests {
         assert!(gateway.calls.lock().unwrap().is_empty());
     }
 
-    /// 子代理的 `local_only` 副本：`napcat.*` 拒绝（查询也不行），`local.*` 与 `api.*` 可用。
+    /// 子代理的 `local_only` 副本：`napcat.*` 拒绝（查询也不行），`native.*` 与 `api.*` 可用。
     #[tokio::test]
     async fn local_only_api_cannot_reach_qq() {
         let gateway = Arc::new(FakeGateway::default());
@@ -1461,10 +1470,10 @@ mod tests {
 
         let result = call(&tool, "api.list", json!({})).await;
         assert!(!result.is_error, "{}", result.content);
-        // `local.*` 走到自己的参数检查，说明没有被 local_only 挡住。
+        // `native.*` 走到自己的参数检查，说明没有被 local_only 挡住。
         let result = call(
             &tool,
-            "local.media.image.info",
+            "native.media.image.info",
             json!({"path": "/tmp/none.png"}),
         )
         .await;
@@ -1527,6 +1536,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_image_action_fails_with_the_native_name() {
+        let tool = tool(None, None);
+        let old = "local.media.image.info";
+        let new = "native.media.image.info";
+        let result = call(&tool, old, json!({})).await;
+        assert!(result.is_error, "{}", result.content);
+        assert_eq!(
+            result.content,
+            format!(r#"unknown_action: "{old}" was renamed to "{new}". Call "{new}" instead."#)
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_download_action_fails_with_the_native_name() {
+        let tool = tool(None, None);
+        let old = "local.net.download";
+        let new = "native.net.download";
+        let result = call(&tool, old, json!({})).await;
+        assert!(result.is_error, "{}", result.content);
+        assert_eq!(
+            result.content,
+            format!(r#"unknown_action: "{old}" was renamed to "{new}". Call "{new}" instead."#)
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_nonexistent_action_has_the_ordinary_unknown_action_error() {
+        let tool = tool(None, None);
+        let result = call(&tool, "local.nonexistent", json!({})).await;
+        assert!(result.is_error, "{}", result.content);
+        assert_eq!(
+            result.content,
+            r#"unknown_action: "local.nonexistent" is not registered. Try api.list."#
+        );
+    }
+
+    #[tokio::test]
     async fn image_info_and_transform_work() {
         let vfs = media_vfs();
         seed_image(&vfs, "/tmp/src.png", 16, 10);
@@ -1536,7 +1582,7 @@ mod tests {
         let info = run_image(
             &tool,
             &ctx,
-            "local.media.image.info",
+            "native.media.image.info",
             json!({"path": "/tmp/src.png"}),
         )
         .await;
@@ -1548,7 +1594,7 @@ mod tests {
         let result = run_image(
             &tool,
             &ctx,
-            "local.media.image.transform",
+            "native.media.image.transform",
             json!({
                 "path": "/tmp/src.png",
                 "out": "/tmp/rotated.png",
@@ -1566,7 +1612,7 @@ mod tests {
         let result = run_image(
             &tool,
             &ctx,
-            "local.media.image.transform",
+            "native.media.image.transform",
             json!({"path": "/tmp/src.png", "out": "/tmp/resized.png", "width": 8, "height": 5}),
         )
         .await;
@@ -1576,7 +1622,7 @@ mod tests {
         let empty = run_image(
             &tool,
             &ctx,
-            "local.media.image.transform",
+            "native.media.image.transform",
             json!({"path": "/tmp/src.png", "out": "/tmp/noop.png"}),
         )
         .await;
@@ -1596,7 +1642,7 @@ mod tests {
             let result = run_image(
                 &tool,
                 &ctx,
-                "local.media.image.convert",
+                "native.media.image.convert",
                 json!({"path": "/tmp/src.png", "out": out}),
             )
             .await;
@@ -1613,7 +1659,7 @@ mod tests {
         let result = run_image(
             &tool,
             &ctx,
-            "local.media.image.convert",
+            "native.media.image.convert",
             json!({"path": "/tmp/src.png", "out": "/tmp/out.png"}),
         )
         .await;
@@ -1632,7 +1678,7 @@ mod tests {
         let result = run_image(
             &tool,
             &ctx,
-            "local.media.image.info",
+            "native.media.image.info",
             json!({"path": "/tmp/wide.png"}),
         )
         .await;
@@ -1658,7 +1704,7 @@ mod tests {
             let result = run_image(
                 &tool,
                 &ctx,
-                "local.media.image.convert",
+                "native.media.image.convert",
                 json!({"path": "/tmp/src.png", "out": out, "quality": 70}),
             )
             .await;
@@ -1670,7 +1716,7 @@ mod tests {
         let bad = run_image(
             &tool,
             &ctx,
-            "local.media.image.convert",
+            "native.media.image.convert",
             json!({"path": "/tmp/src.png", "out": "/tmp/out.gif"}),
         )
         .await;
@@ -1685,7 +1731,7 @@ mod tests {
         let tool = tool(None, None);
         let ctx = ToolContext::new(Arc::clone(&vfs), None);
 
-        let fonts = run_image(&tool, &ctx, "local.media.image.fonts", json!({"limit": 5})).await;
+        let fonts = run_image(&tool, &ctx, "native.media.image.fonts", json!({"limit": 5})).await;
         assert!(!fonts.is_error, "{}", fonts.content);
         let value: Value = serde_json::from_str(&fonts.content).unwrap();
         let count = value["count"].as_u64().unwrap_or(0);
@@ -1695,7 +1741,7 @@ mod tests {
         let result = run_image(
             &tool,
             &ctx,
-            "local.media.image.text",
+            "native.media.image.text",
             json!({
                 "path": "/tmp/src.png", "out": "/tmp/text.png", "text": "Hi 42",
                 "x": 2, "y": 2, "size": 14, "color": "#ff0000", "opacity": 0.8
@@ -1722,7 +1768,7 @@ mod tests {
         let missing = run_image(
             &tool,
             &ctx,
-            "local.media.image.text",
+            "native.media.image.text",
             json!({
                 "path": "/tmp/src.png", "out": "/tmp/none.png", "text": "Hi",
                 "font": "No Such Family 0xDEADBEEF"
@@ -1740,7 +1786,7 @@ mod tests {
         let multiline = run_image(
             &tool,
             &ctx,
-            "local.media.image.text",
+            "native.media.image.text",
             json!({"path": "/tmp/src.png", "out": "/tmp/lines.png", "text": "a\nb"}),
         )
         .await;
@@ -1754,7 +1800,7 @@ mod tests {
         let bad = run_image(
             &tool,
             &ctx,
-            "local.media.image.text",
+            "native.media.image.text",
             json!({"path": "/tmp/src.png", "out": "/tmp/text.png", "text": "x", "color": "red"}),
         )
         .await;

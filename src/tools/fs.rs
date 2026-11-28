@@ -132,14 +132,14 @@ async fn read_image(ctx: &ToolContext, path: &VfsPath, meta: crate::vfs::NodeMet
     ) {
         return ToolResult::ok(format!(
             "Image {path} ({} bytes, {mime}); unsupported for vision. Convert it with the API \
-             action local.media.image.convert first.",
+             action native.media.image.convert first.",
             meta.size
         ));
     }
     if meta.size > crate::media::MAX_INPUT_BYTES {
         return ToolResult::ok(format!(
             "Image {path} ({} bytes, {mime}); too large to open (limit {} bytes). Use the API \
-             action local.media.image.info or download a smaller version.",
+             action native.media.image.info or download a smaller version.",
             meta.size,
             crate::media::MAX_INPUT_BYTES
         ));
@@ -193,7 +193,7 @@ impl Tool for WriteTool {
         "Create or overwrite a UTF-8 text file in the VFS. Parent directories are created. \
          Overwriting an existing file requires a full prior `Read`; creating a new file does not. \
          Returns path, bytes, and version. To save a file from a URL, use `API` \
-         local.net.download; use `Edit` for small changes."
+         native.net.download; use `Edit` for small changes."
     }
 
     fn parameters(&self) -> Value {

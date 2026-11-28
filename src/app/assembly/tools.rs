@@ -83,14 +83,14 @@ pub(super) async fn assemble_tools(assembly: ToolAssembly<'_>) -> ToolSet {
         register_mcp(&mut tools, &config.mcp).await;
     }
     tools.register(Arc::new(MonitorTool::new(Arc::clone(&assembly.monitors))));
-    // `local.net.download` 与 WebFetch 共用同一套域名 / 体积限制。
+    // `native.net.download` 与 WebFetch 共用同一套域名 / 体积限制。
     let download_policy = NetPolicy {
         allowed_domains: config.tools.download.allowed_domains.clone(),
         blocked_domains: config.tools.download.blocked_domains.clone(),
         max_bytes: config.tools.download.max_bytes,
         ..NetPolicy::default()
     };
-    // 建不出 HTTP 客户端时只是没有下载：`local.net.download` 会报不可用，其余照常。
+    // 建不出 HTTP 客户端时只是没有下载：`native.net.download` 会报不可用，其余照常。
     let downloader = match Downloader::new(download_policy.clone()) {
         Ok(downloader) => Some(Arc::new(downloader)),
         Err(error) => {
@@ -153,7 +153,7 @@ fn build_action_gate(
 
 /// 注册主代理的 `API`，并给工具表挂上子代理用的副本，返回最终的工具表。
 ///
-/// 副本给内置类型与没开 `allow_send` 的自定义子代理：同一个工具名，但只有 `local.*`
+/// 副本给内置类型与没开 `allow_send` 的自定义子代理：同一个工具名，但只有 `native.*`
 /// （下载、图片）与 `api.*`，`napcat.*` 拒绝，也没有发送范围。
 fn register_api(
     mut tools: ToolRegistry,

@@ -1,6 +1,6 @@
 //! 分段写入二进制节点：边收边加密暂存，最后一次提交。
 //!
-//! 下载（`API` 的 `local.net.download`）不能把几百 MB 的响应体整块留在内存里，也不能在
+//! 下载（`API` 的 `native.net.download`）不能把几百 MB 的响应体整块留在内存里，也不能在
 //! 网络传输期间一直持有数据库锁。做法：
 //! 1. [`VfsStore::stage_blob`] 建一个暂存目录 `blobs/stage-<token>/`；
 //! 2. [`BlobStage::push`] 把收到的字节攒满 1 MiB 就加密写成一个暂存分块

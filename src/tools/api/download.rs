@@ -1,4 +1,4 @@
-//! `API` 的 `local.net.download`：把 HTTP/HTTPS 内容写进 VFS。
+//! `API` 的 `native.net.download`：把 HTTP/HTTPS 内容写进 VFS。
 //!
 //! - 强制 SSRF 防护、域名允许/阻止、重定向上限与 `max_bytes`（`[tools.download]`）；
 //! - 流式写入：响应体每攒满约 1 MiB 就交给阻塞线程加密暂存
@@ -58,7 +58,7 @@ fn kind_for_mime(mime: &str) -> NodeKind {
 }
 
 impl ApiTool {
-    /// `local.net.download`：`url` → VFS 的 `path`。
+    /// `native.net.download`：`url` → VFS 的 `path`。
     ///
     /// 顺序：解析参数 → 子代理写保护 → URL 策略检查 → 请求 → 流式暂存 → 提交。任何一步
     /// 失败都不留下节点；暂存会话被丢弃时暂存目录随之删除。
@@ -227,11 +227,11 @@ mod tests {
             .with_downloader(Arc::new(Downloader::new(policy).unwrap()))
     }
 
-    /// 经 `API` 的正常入口调用 `local.net.download`（参数检查与分派都走一遍）。
+    /// 经 `API` 的正常入口调用 `native.net.download`（参数检查与分派都走一遍）。
     async fn download(tool: &ApiTool, ctx: &ToolContext, params: Value) -> ToolResult {
         tool.execute(
             ctx,
-            json!({"action": "local.net.download", "params": params}),
+            json!({"action": "native.net.download", "params": params}),
         )
         .await
     }

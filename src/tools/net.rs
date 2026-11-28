@@ -1,6 +1,6 @@
 //! 网络工具的共享策略：SSRF 防护、域名允许/阻止、大小限制。
 //!
-//! 使用者：`API` 的 `local.net.download`、发送前的媒体下载与 `WebFetch`。
+//! 使用者：`API` 的 `native.net.download`、发送前的媒体下载与 `WebFetch`。
 //!
 //! 防护顺序：
 //! 1. 协议只允许 http/https；
@@ -255,7 +255,7 @@ fn is_link_local_v6(ip: std::net::Ipv6Addr) -> bool {
 
 /// 读取响应体到内存，超过 `max_bytes` 立即中止。返回内容与 `Content-Type`。
 ///
-/// 只适合小响应；可能很大的下载用 [`LimitedBody`] 边收边写（`API local.net.download`）。
+/// 只适合小响应；可能很大的下载用 [`LimitedBody`] 边收边写（`API native.net.download`）。
 pub async fn read_limited(
     response: reqwest::Response,
     max_bytes: u64,

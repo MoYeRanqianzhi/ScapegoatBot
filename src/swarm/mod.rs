@@ -58,9 +58,9 @@ impl AgentType {
 
     /// 允许的工具；这是硬约束，模型不能通过参数扩大。
     ///
-    /// 内置类型的 `API` 都是不能做 QQ 操作的副本（`local.*` 与 `api.*`）：`docs` 用它查
+    /// 内置类型的 `API` 都是不能做 QQ 操作的副本（`native.*` 与 `api.*`）：`docs` 用它查
     /// 注册表，`general` 用它下载、处理图片。`explore` / `plan` 只读，没有 `API`
-    /// （`local.*` 会写 VFS）。发送能力只来自自定义定义的 `allow_send = true`。
+    /// （`native.*` 会写 VFS）。发送能力只来自自定义定义的 `allow_send = true`。
     pub fn tools(self) -> Vec<&'static str> {
         let read = ["Read", "LS", "Stat", "Glob", "Grep"];
         match self {
@@ -96,7 +96,7 @@ impl AgentType {
                  result. You can read the VFS and write your own files, but you cannot change \
                  /config, /MEMORY.md, /memory, /USER.md, /AGENTS.md, /agents or /hooks, and you \
                  cannot delete anything: say in your result what should change and the parent \
-                 agent decides. Your API has only local.* (download a URL, work on images) and \
+                 agent decides. Your API has only native.* (download a URL, work on images) and \
                  api.*; you cannot send or do anything else on QQ. Monitors you add deliver only \
                  to you. Your work is not saved as long-term memory."
             }
@@ -133,7 +133,7 @@ pub struct SubagentRequest {
     pub depth: u32,
     /// 允许的最大深度。
     pub max_depth: u32,
-    /// `API` 换成不能做 QQ 操作的副本（只有 `local.*` / `api.*`）：内置类型与没开
+    /// `API` 换成不能做 QQ 操作的副本（只有 `native.*` / `api.*`）：内置类型与没开
     /// `allow_send` 的自定义子代理。
     pub local_only: bool,
     /// 继承自 spawn 调用方的回合证据；跨 chat 发送与 owner intent 检查依赖它。
@@ -900,7 +900,7 @@ mod tests {
     }
 
     /// 内置类型没有独立的下载工具，也都不能做 QQ 操作：`general` / `docs` 的 `API` 是
-    /// `local_only` 副本，`explore` / `plan` 根本没有 `API`（`local.*` 会写 VFS）。
+    /// `local_only` 副本，`explore` / `plan` 根本没有 `API`（`native.*` 会写 VFS）。
     #[tokio::test]
     async fn builtin_types_never_get_a_sending_api() {
         for kind in [

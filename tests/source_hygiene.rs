@@ -1,4 +1,4 @@
-//! 源码卫生检查：模型可见的字符串里不能出现断裂的空白。
+//! 源码卫生检查：模型可见的字符串不能出现断裂的空白或已废弃的动作名。
 //!
 //! 多行字符串字面量漏写行尾的 `\` 时，下一行的缩进会原样进入字符串，模型看到的
 //! 错误提示就变成 `... not                          allowed`。这类错误编译器不报，
@@ -7,15 +7,19 @@
 //! 普通字符串里的换行一律写成 `\n`：真实换行即使碰巧没有缩进（下一行顶格），
 //! 也几乎都是编辑工具吞掉反斜杠留下的，读代码的人也分不清它是不是有意的。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// 递归收集目录下的 `.rs` 文件。
-fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+/// 递归收集目录中扩展名匹配的文件，提示词与技能里的动作名也可能过期。
+fn files_with_extensions(dir: &Path, extensions: &[&str], out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("readable source directory") {
         let path = entry.expect("readable directory entry").path();
         if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            files_with_extensions(&path, extensions, out);
+        } else if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| extensions.contains(&ext))
+        {
             out.push(path);
         }
     }
@@ -26,8 +30,9 @@ fn string_literals_have_no_broken_indentation() {
     // 一对引号之间：非空白字符后面跟着 8 个以上空格，再接非空白字符。
     let broken = regex::Regex::new(r#""[^"]*\S {8,}\S[^"]*""#).unwrap();
     let mut files = Vec::new();
-    rust_files(
+    files_with_extensions(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &["rs"],
         &mut files,
     );
     let mut hits = Vec::new();
@@ -52,6 +57,50 @@ fn string_literals_have_no_broken_indentation() {
     assert!(
         hits.is_empty(),
         "string literals with a run of spaces (missing `\\` line continuation?):\n{}",
+        hits.join("\n")
+    );
+}
+
+/// 旧名字既不能重新注册，也不能留在会指引模型如何调用的文字里。
+#[test]
+fn no_local_action_names_remain() {
+    let old_name = regex::Regex::new(r"\blocal\.(media|net)\b|local\.\*").unwrap();
+    let allowed = [
+        // 图片的拒绝测试必须传入真实旧名，才能核对改名提示。
+        ("src/tools/api.rs", r#"let old = "local.media.image.info";"#),
+        // 下载的拒绝测试也必须传入真实旧名，防止它被保留成别名。
+        ("src/tools/api.rs", r#"let old = "local.net.download";"#),
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for folder in ["src", "assets", "skills"] {
+        files_with_extensions(&root.join(folder), &["rs", "txt", "md", "toml"], &mut files);
+    }
+    files.sort();
+    let mut hits = Vec::new();
+    for file in files {
+        let relative = file
+            .strip_prefix(root)
+            .unwrap()
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        let text = std::fs::read_to_string(&file).unwrap();
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            // 必须是指定文件里的那一条语句，不能略过同一文件的其他命中。
+            if old_name.is_match(line)
+                && !allowed
+                    .iter()
+                    .any(|&(path, snippet)| relative == path && line == snippet)
+            {
+                hits.push(format!("{relative}:{}: {line}", index + 1));
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "old action names are still in source, prompts, or skills:\n{}",
         hits.join("\n")
     );
 }

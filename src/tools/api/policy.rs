@@ -5,7 +5,7 @@
 //!
 //! 1. [`ApiTool::declared_params`]：只接受注册表声明过的参数，未声明字段
 //!    （例如 `send_group_notice` 的 `image`）不能借道到 NapCat；这一步在 `ApiTool::execute`
-//!    分派之前做，对 `agent.*` 与 `local.*` 同样生效；
+//!    分派之前做，对 `agent.*` 与 `native.*` 同样生效；
 //! 2. [`ApiTool::check_target`]：admin/destructive 动作的目标若是 owner/master，恒拒绝；
 //! 3. hold：所有 QQ 动作拒绝；
 //! 4. [`ApiTool::check_receive_scope`]：查询只能读 `receive_scopes` 内的 chat；
