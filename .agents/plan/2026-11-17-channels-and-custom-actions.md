@@ -510,3 +510,18 @@ A – D 各自都能独立发版、独立验证。E 值得单独再写一份设�
   `cargo fmt --all -- --check`、Clippy、长度检查通过（只报 125 行的 `build_agent`）。适配器协议仍承诺
   进程被结束或 stdin 到 EOF；修改限于直接子进程，未给 Tokio 加全局退出超时。D 代码及验收完成；
   README 和 skills 的用户面说明仍交负责人，待合并后更新。
+- 2026-11-29 `chat --wait` 首次运行排错：合成 403 走 `src/logging.rs` 的写入器时，`Bearer ` 和
+  `access_token=` 已遮蔽、裸 key 仍在（本地探针 `task-12-provider-redaction-probe.log` 退出 101）。
+  负责人确定在 `src/providers/mod.rs` 的非成功 HTTP 分支先替换实际请求 key，再截断到 800 字符，避免
+  截掉 key 尾部之后无法识别整串；不足 8 字符的本地占位值不替换，以免破坏正文。保留诊断正文，
+  让日志和 IPC 都能看到原因。IPC 只在回合停止原因为 `error` 时，取本回合最后的 `AgentEvent::Error`
+  再走 `logging::redact`；已有日志格式和 `turn_failed` 路径不变。成功 HTTP 响应中的 SSE 错误文案
+  直接来自上游（`src/providers/anthropic.rs:289`、`src/providers/openai.rs:234`、`src/providers/chat.rs:211`），
+  不在这次 HTTP 正文遮蔽范围内。
+  `Progress` 用同一条字符串发事件、保存本回合最后的错误；没有事件的错误停止不伪造正文。CLI 写完诊断后
+  返回失败退出码，不再抛出入口会重复打印的错误；真正的 `Err` 不走这条路径。在旧实现先加回归测试，
+  `--lib -- http_403 waiting_chat chat_reply` 退出 101（10 通过、5 失败，`task-12-item1-red.log`）：
+  HTTP 错误包含裸 key 或被截断的前缀，等待回包缺错误字段，CLI 只报提前停止并返回成功。
+  `a54ed6f` 验收：Windows 全量 688 通过、0 失败、2 个在线测试忽略；格式、Clippy、长度检查通过
+  （只报原 `build_agent`）。合成 403 保留诊断、遮蔽两处完整 key 与截断边界的 key，短占位值不变；
+  等待回包也遮蔽了 `Bearer ` 和 `access_token=`。有详情和无详情的 CLI 错误都写 stderr 并返回失败。
