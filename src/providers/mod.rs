@@ -494,7 +494,12 @@ impl HttpProviderCore {
         let status = response.status();
         if !status.is_success() {
             let headers = response.headers().clone();
-            let text = response.text().await.unwrap_or_default();
+            let mut text = response.text().await.unwrap_or_default();
+            // 先遮蔽再截断；否则截断可能只留下 key 的前半段，无法按完整值找到它。
+            // 空 key 会匹配每个位置，过短的本地占位值也容易匹配普通词，不替换这两种值。
+            if self.api_key.chars().count() >= 8 {
+                text = text.replace(&self.api_key, "<redacted>");
+            }
             return Err(ProviderError::from_response(
                 status.as_u16(),
                 Some(&headers),

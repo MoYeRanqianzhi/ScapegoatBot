@@ -728,7 +728,7 @@ impl Runtime {
 
     /// `sbot chat`：校验并存下输入，启动独立的控制回合。失败时返回 `(错误码, 说明)`。
     ///
-    /// 默认只确认“已接受”；等待模式额外返回回复与停止原因。两种模式都会写回合结果日志。
+    /// 默认只确认“已接受”；等待模式额外返回回复、停止原因与可用的错误详情。两种模式都会写回合结果日志。
     async fn accept_chat(
         &self,
         message: String,
@@ -816,6 +816,12 @@ impl Runtime {
                 .unwrap_or_default();
             accepted["stop_reason"] = json!(stop_reason);
             accepted["reply"] = serde_json::Value::String(reply);
+            if stop_reason == StopReason::Error
+                && let Some(message) = outcome.last_error
+            {
+                // IPC 不经过日志写入器；同样的凭据模式要在回包前遮蔽。
+                accepted["error"] = json!(crate::logging::redact(&message));
+            }
         }
         Ok(accepted)
     }
@@ -1328,9 +1334,9 @@ mod tests {
                         stop(StopReason::EndTurn),
                     ],
                     text_turn("a previous turn's answer", StopReason::EndTurn),
-                    vec![ProviderEvent::Error(ProviderError::new(
-                        crate::providers::ProviderErrorKind::InvalidRequest,
-                        "no assistant message",
+                    vec![ProviderEvent::Error(ProviderError::from_status(
+                        403,
+                        "invalid credentials; Authorization: Bearer sk-ant-FAKEKEY123; access_token=fixture-query",
                     ))],
                 ],
                 None,
@@ -1344,6 +1350,10 @@ mod tests {
             let payload = runtime.handle(chat(true)).await.payload.unwrap();
             assert_eq!(payload["stop_reason"], "error");
             assert_eq!(payload["reply"], "");
+            assert_eq!(
+                payload["error"],
+                "Auth (HTTP 403): invalid credentials; Authorization: Bearer <redacted>; access_token=<redacted>"
+            );
         }
 
         #[tokio::test]
@@ -1383,6 +1393,7 @@ mod tests {
             let payload = runtime.handle(chat(true)).await.payload.unwrap();
             assert_eq!(payload["stop_reason"], "error");
             assert_eq!(payload["reply"], "at the limit");
+            assert_eq!(payload["error"], "step limit 2 reached");
         }
 
         #[tokio::test]

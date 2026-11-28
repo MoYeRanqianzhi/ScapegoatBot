@@ -125,13 +125,27 @@ impl Default for LoopConfig {
 }
 
 /// 运行结果。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct LoopOutcome {
     pub stop_reason: StopReason,
     pub usage: Usage,
     pub turns: u32,
     /// 模型消息的停止原因可能与循环不同（例如无工具的截断仍走正常收尾）。
     pub(crate) final_assistant: Option<FinalAssistant>,
+    /// 本回合最后一条 `Error` 事件的消息；有些 `Error` 停止原因没有对应的事件。
+    pub(crate) last_error: Option<String>,
+}
+
+impl std::fmt::Debug for LoopOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // 错误正文可能含有待遮蔽的凭据，不随结果的 Debug 打印。
+        f.debug_struct("LoopOutcome")
+            .field("stop_reason", &self.stop_reason)
+            .field("usage", &self.usage)
+            .field("turns", &self.turns)
+            .field("final_assistant", &self.final_assistant)
+            .finish()
+    }
 }
 
 /// 本回合最后一条已接纳助手消息的纯文本与模型给出的停止原因。
@@ -269,36 +283,35 @@ impl AgentLoop {
     /// 一条 `Error` 事件）并返回 `false`，调用方以 `Error` 结束回合。
     async fn within_limits(
         &self,
-        started: std::time::Instant,
-        meter: &TurnMeter,
-        step: u32,
+        progress: &mut Progress,
         events: &mpsc::Sender<AgentEvent>,
     ) -> bool {
-        if self.config.max_wall_secs > 0 && started.elapsed().as_secs() >= self.config.max_wall_secs
+        if self.config.max_wall_secs > 0
+            && progress.started.elapsed().as_secs() >= self.config.max_wall_secs
         {
             warn!(
-                elapsed = started.elapsed().as_secs(),
+                elapsed = progress.started.elapsed().as_secs(),
                 limit = self.config.max_wall_secs,
                 "turn wall-clock budget exhausted"
             );
             return false;
         }
-        if self.config.max_turn_tokens > 0 && meter.spent() >= self.config.max_turn_tokens {
+        if self.config.max_turn_tokens > 0 && progress.meter.spent() >= self.config.max_turn_tokens
+        {
             warn!(
-                tokens = meter.spent(),
+                tokens = progress.meter.spent(),
                 limit = self.config.max_turn_tokens,
                 "turn token budget exhausted"
             );
             return false;
         }
-        if step > self.config.max_steps {
-            send(
-                events,
-                AgentEvent::Error {
-                    message: format!("step limit {} reached", self.config.max_steps),
-                },
-            )
-            .await;
+        if progress.turns > self.config.max_steps {
+            progress
+                .report_error(
+                    events,
+                    format!("step limit {} reached", self.config.max_steps),
+                )
+                .await;
             return false;
         }
         true
@@ -410,14 +423,7 @@ impl AgentLoop {
             drain_incoming(steering, &mut incoming);
             match self.step(history, &mut progress, events).await {
                 Step::Stop(reason) => {
-                    return conclude(
-                        events,
-                        &history[history_base..],
-                        progress.usage,
-                        progress.turns,
-                        reason,
-                    )
-                    .await;
+                    return conclude(events, &history[history_base..], progress, reason).await;
                 }
                 // 服务端工具暂停：响应已经追加，接着请求，不结束回合。
                 Step::Paused => {}
@@ -441,8 +447,7 @@ impl AgentLoop {
         conclude(
             events,
             &history[history_base..],
-            progress.usage,
-            progress.turns,
+            progress,
             StopReason::EndTurn,
         )
         .await
@@ -511,10 +516,7 @@ impl AgentLoop {
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<AssistantMessage, StopReason> {
         progress.turns += 1;
-        if !self
-            .within_limits(progress.started, &progress.meter, progress.turns, events)
-            .await
-        {
+        if !self.within_limits(progress, events).await {
             return Err(StopReason::Error);
         }
         send(
@@ -553,13 +555,7 @@ impl AgentLoop {
         {
             Ok(message) => message,
             Err(error) => {
-                send(
-                    events,
-                    AgentEvent::Error {
-                        message: error.to_string(),
-                    },
-                )
-                .await;
+                progress.report_error(events, error.to_string()).await;
                 return Err(StopReason::Error);
             }
         };
@@ -829,6 +825,7 @@ struct Progress {
     started: std::time::Instant,
     /// 自上次输入闸以来新进入上下文的文本；输入闸只检查这段增量。
     input_delta: String,
+    last_error: Option<String>,
 }
 
 impl Progress {
@@ -839,6 +836,7 @@ impl Progress {
             turns: 0,
             started: std::time::Instant::now(),
             input_delta: String::new(),
+            last_error: None,
         }
     }
 
@@ -851,6 +849,12 @@ impl Progress {
     ) {
         self.input_delta.push_str(&render_message(&message));
         append(history, events, message).await;
+    }
+
+    /// 同一条消息同时进入事件流与当前回合结果，不必从日志或历史重建失败原因。
+    async fn report_error(&mut self, events: &mpsc::Sender<AgentEvent>, message: String) {
+        self.last_error = Some(message.clone());
+        send(events, AgentEvent::Error { message }).await;
     }
 }
 
@@ -1249,8 +1253,7 @@ async fn append_interrupted(
 async fn conclude(
     events: &mpsc::Sender<AgentEvent>,
     appended: &[AgentMessage],
-    usage: Usage,
-    turns: u32,
+    progress: Progress,
     stop_reason: StopReason,
 ) -> LoopOutcome {
     // 只看本回合写进历史的消息：无新答复或最后一条没有文本时，不能回显之前的答复。
@@ -1263,9 +1266,10 @@ async fn conclude(
     });
     let outcome = LoopOutcome {
         stop_reason,
-        usage,
-        turns,
+        usage: progress.usage,
+        turns: progress.turns,
         final_assistant,
+        last_error: progress.last_error,
     };
     finish(events, &outcome).await;
     outcome

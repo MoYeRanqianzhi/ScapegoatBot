@@ -76,6 +76,7 @@ impl Runner {
                 usage: Default::default(),
                 turns: 0,
                 final_assistant: None,
+                last_error: None,
             });
         }
         let sessions = Arc::clone(&self.deps.sessions);

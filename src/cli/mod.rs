@@ -8,6 +8,7 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -162,7 +163,7 @@ pub enum EffortAction {
 }
 
 /// 入口：解析参数并分派。
-pub async fn run() -> Result<()> {
+pub async fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     // 文档在定位实例目录之前处理：它不需要 `~/.sbot`，连主目录都找不到的环境里也要能用。
     if let Command::Docs {
@@ -171,7 +172,8 @@ pub async fn run() -> Result<()> {
         export,
     } = &cli.command
     {
-        return docs::run(skill.as_deref(), reference.as_deref(), export.as_deref());
+        docs::run(skill.as_deref(), reference.as_deref(), export.as_deref())?;
+        return Ok(ExitCode::SUCCESS);
     }
     let paths = SbotPaths::discover()?;
 
@@ -185,12 +187,17 @@ pub async fn run() -> Result<()> {
             Ok(())
         }
         Command::Doctor => doctor::run(cli.config),
-        command => run_remote(command, &paths, cli.config).await,
-    }
+        command => return run_remote(command, &paths, cli.config).await,
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// 通过 IPC 与控制通道执行的子命令。
-async fn run_remote(command: Command, paths: &SbotPaths, config: Option<PathBuf>) -> Result<()> {
+async fn run_remote(
+    command: Command,
+    paths: &SbotPaths,
+    config: Option<PathBuf>,
+) -> Result<ExitCode> {
     let daemon = Daemon {
         endpoints: ipc::Endpoint::candidates(paths, &client_ipc_config(paths, config.as_deref())),
         home: paths.home().to_path_buf(),
@@ -224,10 +231,9 @@ async fn run_remote(command: Command, paths: &SbotPaths, config: Option<PathBuf>
             };
             if wait {
                 let payload = daemon.send_waiting_chat(body).await?;
-                print_chat_reply(&payload, io::stdout().lock(), io::stderr().lock())
-            } else {
-                daemon.run_once(body).await
+                return print_chat_reply(&payload, io::stdout().lock(), io::stderr().lock());
             }
+            daemon.run_once(body).await
         }
 
         Command::Pause => daemon.run(RequestBody::Pause).await,
@@ -258,7 +264,8 @@ async fn run_remote(command: Command, paths: &SbotPaths, config: Option<PathBuf>
             EffortAction::Set { level } => daemon.run_once(RequestBody::SetEffort { level }).await,
             EffortAction::List => daemon.run(RequestBody::EffortList).await,
         },
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// 控制通道的另一端：可能的端点，以及这次调用所属的实例目录。
@@ -415,7 +422,7 @@ fn print_chat_reply(
     payload: &serde_json::Value,
     mut stdout: impl Write,
     mut stderr: impl Write,
-) -> Result<()> {
+) -> Result<ExitCode> {
     let Some(reply) = payload.get("reply") else {
         // 旧守护进程会忽略 wait 并照常执行；不能把缺少正文报成提交失败。
         let accepted = "the daemon did not wait for the turn; it is probably older than this sbot, restart it. \
@@ -438,10 +445,18 @@ fn print_chat_reply(
             stdout.write_all(b"\n")?;
         }
     }
+    if reason == "error" {
+        let error = payload["error"]
+            .as_str()
+            .unwrap_or("the model call did not complete (see the daemon log)");
+        writeln!(stderr, "turn failed: {error}")?;
+        // 失败诊断已写出；返回退出码而不是 Err，避免入口再次打印一条错误。
+        return Ok(ExitCode::FAILURE);
+    }
     if reason != "end_turn" {
         writeln!(stderr, "turn ended early: {reason}")?;
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 /// 重启：先停，等旧进程放开控制通道，再以分离进程拉起 `sbot start`。
@@ -657,7 +672,7 @@ mod tests {
         ] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
-            print_chat_reply(
+            let _ = print_chat_reply(
                 &json!({"reply": reply, "stop_reason": "end_turn"}),
                 &mut stdout,
                 &mut stderr,
@@ -681,7 +696,7 @@ mod tests {
         ] {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
-            print_chat_reply(
+            let _ = print_chat_reply(
                 &json!({"reply": reply, "stop_reason": reason}),
                 &mut stdout,
                 &mut stderr,
@@ -689,6 +704,38 @@ mod tests {
             .unwrap();
             assert_eq!(stdout, expected_stdout.as_bytes());
             assert_eq!(stderr, expected_stderr.as_bytes());
+        }
+    }
+
+    #[test]
+    fn chat_reply_reports_model_errors_with_a_failing_exit_status() {
+        use std::process::{ExitCode, Termination};
+
+        for (payload, expected_stdout, expected_stderr) in [
+            (
+                json!({"reply": "partial", "stop_reason": "error", "error": "Auth (HTTP 403): invalid credentials"}),
+                "partial\n",
+                "turn failed: Auth (HTTP 403): invalid credentials\n",
+            ),
+            (
+                json!({"reply": "", "stop_reason": "error"}),
+                "",
+                "turn failed: the model call did not complete (see the daemon log)\n",
+            ),
+        ] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let status = print_chat_reply(&payload, &mut stdout, &mut stderr)
+                .unwrap()
+                .report();
+            assert_eq!(
+                (status, stdout.as_slice(), stderr.as_slice()),
+                (
+                    ExitCode::FAILURE,
+                    expected_stdout.as_bytes(),
+                    expected_stderr.as_bytes()
+                )
+            );
         }
     }
 

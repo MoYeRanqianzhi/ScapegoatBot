@@ -557,6 +557,69 @@ mod tests {
         }
     }
 
+    /// 从本地 HTTP 服务取得真实的 403 错误，覆盖请求层的遮蔽而不只测错误分类。
+    async fn forbidden_response(key: &str, body: &str) -> ProviderError {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider = AnthropicProvider::new(
+            format!("http://{}", listener.local_addr().unwrap()),
+            key,
+            "test",
+            5,
+        )
+        .unwrap();
+        let response = format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            // 先读完请求体再关闭连接，避免未读字节让 TCP 重置连接、丢掉已写的响应。
+            reader.read_exact(&mut vec![0; length]).await.unwrap();
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let error = provider.stream(request()).await.unwrap_err();
+        server.await.unwrap();
+        error
+    }
+
+    #[tokio::test]
+    async fn http_403_masks_the_configured_key_but_keeps_short_placeholders() {
+        let key = "sk-ant-FAKEKEY123";
+        let error = forbidden_response(key, &format!("rejected {key}; x-api-key: {key}")).await;
+        let short = forbidden_response("test", "test model not found: x-api-key: test").await;
+        assert_eq!(
+            (error.to_string().as_str(), short.message.as_str()),
+            (
+                "Auth (HTTP 403): rejected <redacted>; x-api-key: <redacted>",
+                "test model not found: x-api-key: test"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn http_403_masks_the_configured_key_before_truncating() {
+        let padding = "x".repeat(790);
+        let error =
+            forbidden_response("sk-ant-FAKEKEY123", &format!("{padding}sk-ant-FAKEKEY123")).await;
+        assert_eq!(error.message, format!("{padding}<redacted>"));
+    }
+
     #[test]
     fn body_includes_system_tools_and_thinking() {
         let body = AnthropicProvider::build_body(&request());
