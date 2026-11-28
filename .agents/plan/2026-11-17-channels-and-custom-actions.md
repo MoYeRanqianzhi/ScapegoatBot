@@ -455,3 +455,58 @@ A – D 各自都能独立发版、独立验证。E 值得单独再写一份设�
   没执行）不再试下一个端点，Unix 上多实例共用 `XDG_RUNTIME_DIR` 时会失败；并入 D 的第一个提交修。
 - 2026-11-29 负责人：E 的细节设计补进上面的第 4a 节（原稿写于 C 合并前，改了两处：时间戳规则的
   出处，示例渠道适配器放进 skill）。
+- 2026-11-29 步骤 D 从 `30d9eaa` 开 `codex/napcat-optional`；先单独修 `--wait`。`Runtime::handle`
+  在查幂等表与分派命令前就核对实例目录，所以 `wrong_instance` 是未执行的回执，可换下一个端点；其它回执
+  或开始传输后的错误都不能重发。只有整轮完全未连上时才保留一次 200 ms 后的连接重试。旧守护进程
+  （`904d370:src/ipc/mod.rs`）协议仍是 v1，`Chat` 未禁止未知字段；旧 `accept_chat` 成功即回
+  `accepted` / `control_id`，不含 `reply`，所以缺 `reply` 时提示已接收且正在后台运行，不能当作没送达。
+- 2026-11-29 `--wait` 先红：旧逻辑用两个真实 IPC 端点收到 `[wrong_instance]` 就返回，未到正确实例；缺正文仍报
+  `chat response is missing reply text`。用 `904d370` 的原 `Request`/`RequestBody` 类型临时反序列化现版等待帧，
+  确认旧端接受 `wait: true` 并读成旧 `Chat`（11 通过含旧协议探针、2 预期失败；探针已撤），见本地验收回执。
+- 2026-11-29 `88084bb`：CLI 12 个测试通过，普通 daemon 错误与写出后的传输失败仍不换端点。
+- 2026-11-29 D 的启动边界：`sbot status` 保留 `napcat.connected`，新增 `napcat.enabled` 来区分禁用和断线。
+  挂接时只在启用分支建客户端、解析登录账号和起事件管线；无渠道从 `starting` 开始，装配句柄为 `None`。
+  `companion` 缺 `owner_qq` 现有的拒绝点是 `doctor::check_settings` 和登录后 `resolve_principals`
+  （`SbotConfig::validate_shape` 不验账号），保留启用时的边界；禁用时不执行两处身份判断。
+  `mark_read`、图片回退、SessionEnd 通知已判空，发送账本对账只访问存储、要继续处理此前遗留的 pending。
+- 2026-11-29 无渠道工具表：`api.list`、`api.help`、调用和未知动作的候选提示读同一个实例视图；否则候选
+  来自全局表会重新暴露不可用的渠道动作。子代理的限制与适配器的 `blocked_in_hold` 保留原规则。
+- 2026-11-29 `api.list` 的无网关测试在旧逻辑上仍返回渠道动作（0 通过、1 预期失败）。实例化查表后，
+  原来查 QQ 动作的测试接入假网关；其中两个直接调用静态 `ApiTool::spec` 的位置改用实例/静态注册表，
+  首次编译的两个 E0061 消除，相关库测试 158 通过、0 失败。
+- 2026-11-29 无渠道用 `mode: no_channel` 渲染运行块，三项 QQ 号为 0、scope 字段按原配置保留。
+  原后缀让模型默认在唤醒会话回复、没有私聊就独自留下报告，这与无渠道静态前缀冲突；只在有渠道时
+  渲染这一段，不动 QQ 提示词文本和各字段。`/system/context` 的 token 估算跟同一套静态前缀选择。
+- 2026-11-29 守护进程集成改为调用真正的 `sbot`（`ipc`、`paths` 是 crate-private，外部测试直接导入
+  会得到 E0603，不为测试扩大公开接口）。模型是 127.0.0.1 的三条 SSE 应答，Python 可用时读 skill 的示例
+  适配器。Windows 上到达 `running`，适配器 ready/2 个动作，两种 chat、scope 拒绝、无 QQ 工具及 prompt 断言
+  均通过。停止时出现新发现：`sbot stop` 成功、两回合完成，守护进程报 `sbot stopped` 后仍不退出，等 20 s
+  超时（复现两次，带日志的结果见本地验收回执）。先定位适配器是否为必要条件，不改适配器退出策略。
+- 2026-11-29 D 停在集成验收：同一测试临时不配置示例适配器后通过（1/0，约 0.82 秒），探针已撤回；
+  保留带真实适配器的失败测试与 D 的未提交代码，不让测试绕过现象。`RuntimeOps` 和 monitor sink 都反向强持有
+  runner；runner 的工具表握着这批对象与适配器，可能阻止退出时释放子进程和管道。这里只确认 Windows 上
+  有无适配器的差异，未在旧 main 上复现，也未确认具体持有路径。待负责人决定是否先独立修退出，再验收 D。
+- 2026-11-29 修订 3：Windows 独立探针分别启动一个适配器、一个 MCP 服务（`task-07-stderr-probe-verified.log`）；
+  `sbot stop` 均返回 0 并记 `sbot stopped`，2 秒后守护与子进程均仍活着。只关闭子进程 stderr，保持子进程
+  活着，两种守护进程都立即以 0 退出。锁定的 Tokio 1.54.1 `process/windows.rs` 把子进程管道包进 `Blocking`，
+  `io/blocking.rs` / `io/mod.rs` 的 read 在阻塞线程池执行；`runtime/blocking/pool.rs` 在 drop 时无超时等待。
+  两种进程的 stderr 都由 `src/stdio.rs` 持续读，所以撤掉异步读取任务不能取消已经阻塞的读。
+  `Runner → tools → API → RuntimeOps → Runner`（还有 `Monitor → MonitorManager → RunnerSink → Runner`）
+  都是强引用；工具表持有两个进程管理器，回收不到 `kill_on_drop` / `McpClient::drop`。`30d9eaa` 的相同装配
+  和子进程管理代码已经存在；不把根因归到 D。按修订先验收 D 的启动/回合，测试用 EOF 回收示例适配器；再在
+  独立提交里显式结束两类子进程并加入真正的 `sbot stop` 回归。
+- 2026-11-29 `77d6758` 交付 D：Windows fmt、Clippy、全量测试（681 通过、0 失败、2 忽略）、长度检查
+  （只报 `build_agent`）通过。实际守护进程跑已装入示例适配器的无渠道回合；本提交不要求带子进程的
+  `sbot stop`。两段新模型文本均与任务书逐字相同（静态前缀 5344 字节，结尾恰好一个 LF）。
+- 2026-11-29 `77d6758` 上只加结束回归，`--test no_napcat daemon_stops_with_a_running` 退出 101：
+  分别 `adapter ready`、`MCP server ready`，随后 `sbot stopped`，但两次等守护进程退出均超时（0 通过、2 失败）。
+  两个管理器在装配完成各自进程后即由 `Runtime` 保存，不等 `AgentPhase::Running`；否则 startup 被取消时
+  已装入的进程也可能被强引用留住。先用持久关闭信号撤掉持锁的协议 I/O、拒绝后续重启，再显式终结并回收
+  子进程；MCP 写管道没有读阶段的 30 秒超时，不能先无条件等锁。不改 runner 所有权，也不设 Tokio 全局退出超时。
+- 2026-11-29 显式回收后 `--test no_napcat` 三条全通过。独立探针持有测试子进程的 Windows 等待句柄，
+  不主动关它的 stderr：空闲与正等工具回复的两种情况下，守护退出时检查到适配器或 MCP 已经结束
+  （`task-07-process-exit.log`、`task-07-process-exit-busy.log`）。关闭它们不需要等原协议超时。
+- 2026-11-29 `31f31e8` 独立修复 stdio 退出；Windows 全量 683 通过、0 失败、2 个在线测试忽略。
+  `cargo fmt --all -- --check`、Clippy、长度检查通过（只报 125 行的 `build_agent`）。适配器协议仍承诺
+  进程被结束或 stdin 到 EOF；修改限于直接子进程，未给 Tokio 加全局退出超时。D 代码及验收完成；
+  README 和 skills 的用户面说明仍交负责人，待合并后更新。

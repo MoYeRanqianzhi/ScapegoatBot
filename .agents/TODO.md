@@ -50,9 +50,8 @@ CHANGELOG；Codex 写代码与测试、跑检查，并且边做边把决定记�
 - [ ] **命名与可扩展性，A – E 全做**（用户选“按设计稿全做”）。设计、每步的边界与验证方式在
       [`plan/2026-11-17-channels-and-custom-actions.md`](plan/2026-11-17-channels-and-custom-actions.md)。
       每一步单独提交、单独验证；每一步都同步改 `skills/`，C 另加讲适配器的 skill。
-  - [ ] D `[napcat].enabled = false`（交给 Codex；同一批先修 `sbot chat --wait` 遇到
-        `wrong_instance` 不换下一个端点）。合并后写文档：skills 里说 NapCat 必需、
-        `waiting_for_napcat` 的地方。
+  - [ ] D 的文档：可禁用 NapCat、`--wait` 端点回退及 stdio 进程退出已在 D 分支验收，见计划的进度记录。
+        合并后更新 README 和 skills 中 NapCat 必需、`waiting_for_napcat` 与无渠道用法的说明。
   - [ ] E 渠道抽象、带渠道的会话标识、适配器渠道：细节设计在计划的第 4a 节，分 E1 / E2 / E3 三步。
 
 ## 等用户动手
