@@ -21,3 +21,4 @@
 - [Prompt Catalog](plan/2026-10-29-prompt-catalog.md) -- 模型面文本（工具描述、压缩、子代理、门禁提示）的英文稿
 - [安全分类器调研](plan/2026-10-30-step-guard-research.md) -- Jev 单遍决策模型的能力边界与真实 API 结果
 - [0.2 代码审查快照（2026-11-03）](plan/2026-11-03-code-review.md) -- alpha.12 时的问题清单；修复前快照，不代表现状
+- [时间处理](memory/time-handling.md) -- UTC 写入与归档格式、文件命名、本地调度和 DST 的兼容约束
