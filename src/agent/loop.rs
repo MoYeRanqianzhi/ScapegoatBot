@@ -130,6 +130,24 @@ pub struct LoopOutcome {
     pub stop_reason: StopReason,
     pub usage: Usage,
     pub turns: u32,
+    /// 模型消息的停止原因可能与循环不同（例如无工具的截断仍走正常收尾）。
+    pub(crate) final_assistant: Option<FinalAssistant>,
+}
+
+/// 本回合最后一条已接纳助手消息的纯文本与模型给出的停止原因。
+#[derive(Clone, PartialEq)]
+pub(crate) struct FinalAssistant {
+    pub(crate) text: String,
+    pub(crate) stop_reason: StopReason,
+}
+
+impl std::fmt::Debug for FinalAssistant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // 回合结果可以出现在诊断里，答案正文不属于日志字段。
+        f.debug_struct("FinalAssistant")
+            .field("stop_reason", &self.stop_reason)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Steering / follow-up 队列。
@@ -378,6 +396,7 @@ impl AgentLoop {
         mut incoming: Option<&mut dyn SteeringSource>,
         events: &mpsc::Sender<AgentEvent>,
     ) -> LoopOutcome {
+        let history_base = history.len();
         let mut progress = Progress::new();
         let mut pending = prompts;
 
@@ -391,7 +410,14 @@ impl AgentLoop {
             drain_incoming(steering, &mut incoming);
             match self.step(history, &mut progress, events).await {
                 Step::Stop(reason) => {
-                    return conclude(events, progress.usage, progress.turns, reason).await;
+                    return conclude(
+                        events,
+                        &history[history_base..],
+                        progress.usage,
+                        progress.turns,
+                        reason,
+                    )
+                    .await;
                 }
                 // 服务端工具暂停：响应已经追加，接着请求，不结束回合。
                 Step::Paused => {}
@@ -412,7 +438,14 @@ impl AgentLoop {
         }
 
         // 正常结束：以最后一次没有工具调用的 turn 为准；若从未请求过模型则按 EndTurn。
-        conclude(events, progress.usage, progress.turns, StopReason::EndTurn).await
+        conclude(
+            events,
+            &history[history_base..],
+            progress.usage,
+            progress.turns,
+            StopReason::EndTurn,
+        )
+        .await
     }
 
     /// 循环的一步：向模型要一条通过两道闸的回应（[`Self::ask`]）→ 追加助手消息 → 执行工具。
@@ -1212,17 +1245,27 @@ async fn append_interrupted(
     }
 }
 
-/// 结束回合：发 `AgentEnd` 并返回 outcome，避免每个提前返回点重复三行。
+/// 结束回合：发 `AgentEnd` 并返回 outcome，避免每个提前返回点重复收尾。
 async fn conclude(
     events: &mpsc::Sender<AgentEvent>,
+    appended: &[AgentMessage],
     usage: Usage,
     turns: u32,
     stop_reason: StopReason,
 ) -> LoopOutcome {
+    // 只看本回合写进历史的消息：无新答复或最后一条没有文本时，不能回显之前的答复。
+    let final_assistant = appended.iter().rev().find_map(|message| match message {
+        AgentMessage::Assistant(assistant) => Some(FinalAssistant {
+            text: assistant.text(),
+            stop_reason: assistant.stop_reason,
+        }),
+        _ => None,
+    });
     let outcome = LoopOutcome {
         stop_reason,
         usage,
         turns,
+        final_assistant,
     };
     finish(events, &outcome).await;
     outcome

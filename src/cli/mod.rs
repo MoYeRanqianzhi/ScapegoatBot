@@ -6,6 +6,7 @@
 //! 其余子命令通过 IPC 与控制通道交互。
 //! 人类面输出可以本地化；这里用中文，便于主人直接阅读。
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -64,6 +65,9 @@ pub enum Command {
         /// `scope` 属性；省略则由 agent 判断。格式错误时守护进程拒绝请求。
         #[arg(long)]
         scope: Option<String>,
+        /// 等待回合结束，将 agent 最后一条回复的文本打印到终端。
+        #[arg(long)]
+        wait: bool,
     },
     /// 暂停新回合（写 `ESTOP`）。
     Pause,
@@ -208,8 +212,22 @@ async fn run_remote(command: Command, paths: &SbotPaths, config: Option<PathBuf>
             daemon.run(RequestBody::Ai { action }).await
         }
 
-        Command::Chat { message, scope } => {
-            daemon.run_once(RequestBody::Chat { message, scope }).await
+        Command::Chat {
+            message,
+            scope,
+            wait,
+        } => {
+            let body = RequestBody::Chat {
+                message,
+                scope,
+                wait,
+            };
+            if wait {
+                let payload = daemon.send_waiting_chat(body).await?;
+                print_chat_reply(&payload, io::stdout().lock(), io::stderr().lock())
+            } else {
+                daemon.run_once(body).await
+            }
         }
 
         Command::Pause => daemon.run(RequestBody::Pause).await,
@@ -277,13 +295,28 @@ impl Daemon {
                 result => return result,
             }
         }
-        let mut failures = failures.into_iter();
-        let first = failures
-            .next()
-            .unwrap_or_else(|| anyhow::anyhow!("no control endpoint to try"));
-        Err(failures.fold(first, |error, next| {
-            error.context(format!("also tried: {next:#}"))
-        }))
+        Err(endpoint_failures(failures))
+    }
+
+    /// 等回合的请求不重放：只有尚未连上的失败才能安全地再试。
+    async fn send_waiting_chat(&self, body: RequestBody) -> Result<serde_json::Value> {
+        let request = Request::new(body).for_home(&self.home);
+        let mut failures = Vec::new();
+        for attempt in 0..2 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            for endpoint in &self.endpoints {
+                match ipc::Client::connect(endpoint).await {
+                    Ok(mut client) => {
+                        // 从开始写请求起，连接断开也不能证明回合没有执行。
+                        return into_payload(client.request(&request).await?);
+                    }
+                    Err(error) => failures.push(error),
+                }
+            }
+        }
+        Err(endpoint_failures(failures))
     }
 
     /// 发一条请求并打印结果。
@@ -310,6 +343,16 @@ impl Daemon {
         };
         print_value(&payload)
     }
+}
+
+fn endpoint_failures(failures: Vec<anyhow::Error>) -> anyhow::Error {
+    let mut failures = failures.into_iter();
+    let first = failures
+        .next()
+        .unwrap_or_else(|| anyhow::anyhow!("no control endpoint to try"));
+    failures.fold(first, |error, next| {
+        error.context(format!("also tried: {next:#}"))
+    })
 }
 
 /// 客户端侧只关心 IPC 端点名；配置缺失或损坏时不阻止连接尝试。
@@ -346,6 +389,30 @@ fn print_value(value: &serde_json::Value) -> Result<()> {
         "{}",
         serde_json::to_string_pretty(value).context("cannot render response")?
     );
+    Ok(())
+}
+
+/// stdout 只装回复正文；空回复不补空行，非空回复也不改变它原有的末尾换行。
+fn print_chat_reply(
+    payload: &serde_json::Value,
+    mut stdout: impl Write,
+    mut stderr: impl Write,
+) -> Result<()> {
+    let reply = payload["reply"]
+        .as_str()
+        .context("chat response is missing reply text")?;
+    let reason = payload["stop_reason"]
+        .as_str()
+        .context("chat response is missing stop_reason")?;
+    if !reply.is_empty() {
+        stdout.write_all(reply.as_bytes())?;
+        if !reply.ends_with('\n') {
+            stdout.write_all(b"\n")?;
+        }
+    }
+    if reason != "end_turn" {
+        writeln!(stderr, "turn ended early: {reason}")?;
+    }
     Ok(())
 }
 
@@ -417,7 +484,13 @@ fn start_command(exe: &Path, config: Option<&Path>) -> std::process::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ipc::e2e_tests::{connect_with_retry, test_endpoint};
     use clap::CommandFactory;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::sync::watch;
 
     #[test]
     fn cli_definition_is_consistent() {
@@ -454,29 +527,19 @@ mod tests {
         );
     }
 
-    /// 只回一种结果的处理器。
-    struct Fixed(fn(String) -> Response);
+    /// 只回一种结果的处理器；只统计聊天请求，不计就绪探测。
+    struct Fixed {
+        reply: fn(String) -> Response,
+        chats: AtomicUsize,
+    }
 
     #[async_trait::async_trait]
     impl ipc::Handler for Fixed {
         async fn handle(&self, request: Request) -> Response {
-            (self.0)(request.id)
-        }
-    }
-
-    /// 一个本测试独占的端点；Unix 下套接字放在 `dir` 里。
-    fn test_endpoint(dir: &Path, tag: &str) -> ipc::Endpoint {
-        #[cfg(windows)]
-        {
-            let _ = dir;
-            ipc::Endpoint::Pipe(format!(
-                r"\\.\pipe\sbot-cli-test-{}-{tag}",
-                std::process::id()
-            ))
-        }
-        #[cfg(unix)]
-        {
-            ipc::Endpoint::Socket(dir.join(format!("{tag}.sock")))
+            if matches!(request.body, RequestBody::Chat { .. }) {
+                self.chats.fetch_add(1, Ordering::Relaxed);
+            }
+            (self.reply)(request.id)
         }
     }
 
@@ -484,19 +547,25 @@ mod tests {
     async fn serve_fixed(
         endpoint: &ipc::Endpoint,
         reply: fn(String) -> Response,
-        shutdown: tokio::sync::watch::Receiver<bool>,
-    ) {
+        shutdown: watch::Receiver<bool>,
+    ) -> Arc<Fixed> {
+        let handler = Arc::new(Fixed {
+            reply,
+            chats: AtomicUsize::new(0),
+        });
         tokio::spawn({
             let endpoint = endpoint.clone();
-            async move { ipc::serve(&endpoint, std::sync::Arc::new(Fixed(reply)), shutdown).await }
+            let handler = Arc::clone(&handler);
+            async move { ipc::serve(&endpoint, handler, shutdown).await }
         });
-        for _ in 0..200 {
-            if ipc::Client::connect(endpoint).await.is_ok() {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        panic!("the test server at {} never came up", endpoint.display());
+        // 只探测连接会暂时占住唯一待接入的管道实例。等一次真正的应答后，服务端已经完成
+        // 这条连接的 accept，并开始等下一个客户端。
+        let mut probe = connect_with_retry(endpoint).await;
+        probe
+            .request(&Request::new(RequestBody::Status))
+            .await
+            .unwrap();
+        handler
     }
 
     /// 没有服务的端点、后面是别的实例的端点都跳过，直到找到要找的守护进程；都不是时，
@@ -504,7 +573,7 @@ mod tests {
     #[tokio::test]
     async fn the_client_skips_endpoints_that_are_down_or_belong_to_another_instance() {
         let dir = tempfile::tempdir().unwrap();
-        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        let (stop, shutdown) = watch::channel(false);
         let nobody = test_endpoint(dir.path(), "nobody");
         let stranger = test_endpoint(dir.path(), "stranger");
         let ours = test_endpoint(dir.path(), "ours");
@@ -536,6 +605,147 @@ mod tests {
         assert!(error.contains("Is the daemon running?"), "{error}");
         assert!(error.contains("wrong_instance"), "{error}");
         let _ = stop.send(true);
+    }
+
+    #[test]
+    fn chat_wait_is_opt_in() {
+        let cli = Cli::parse_from(["sbot", "chat", "test"]);
+        assert!(matches!(cli.command, Command::Chat { wait: false, .. }));
+        let cli = Cli::parse_from(["sbot", "chat", "test", "--wait", "--scope", "group:7"]);
+        assert!(
+            matches!(cli.command, Command::Chat { message, scope: Some(scope), wait: true }
+            if message == "test" && scope == "group:7")
+        );
+    }
+
+    #[test]
+    fn chat_reply_stdout_preserves_text_and_only_supplies_a_missing_newline() {
+        for (reply, expected) in [
+            ("  前\r\n后 ", "  前\r\n后 \n"),
+            ("answer\n", "answer\n"),
+            ("answer\n\n", "answer\n\n"),
+            (" \t", " \t\n"),
+            ("", ""),
+        ] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            print_chat_reply(
+                &json!({"reply": reply, "stop_reason": "end_turn"}),
+                &mut stdout,
+                &mut stderr,
+            )
+            .unwrap();
+            assert_eq!(stdout, expected.as_bytes());
+            assert!(stderr.is_empty());
+        }
+    }
+
+    #[test]
+    fn chat_reply_prints_early_stop_on_stderr_even_when_there_is_no_text() {
+        for (reply, reason, expected_stdout, expected_stderr) in [
+            (
+                "a partial reply",
+                "max_tokens",
+                "a partial reply\n",
+                "turn ended early: max_tokens\n",
+            ),
+            ("", "aborted", "", "turn ended early: aborted\n"),
+        ] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            print_chat_reply(
+                &json!({"reply": reply, "stop_reason": reason}),
+                &mut stdout,
+                &mut stderr,
+            )
+            .unwrap();
+            assert_eq!(stdout, expected_stdout.as_bytes());
+            assert_eq!(stderr, expected_stderr.as_bytes());
+        }
+    }
+
+    fn waiting_chat_body() -> RequestBody {
+        RequestBody::Chat {
+            message: "test".to_owned(),
+            scope: None,
+            wait: true,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_chat_skips_connect_failures_but_never_retries_a_daemon_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (stop, shutdown) = watch::channel(false);
+        let ours = test_endpoint(dir.path(), "failure");
+        let handler = serve_fixed(
+            &ours,
+            |id| Response::error(id, "turn_failed", "transcript unavailable"),
+            shutdown,
+        )
+        .await;
+        let daemon = Daemon {
+            endpoints: vec![test_endpoint(dir.path(), "not-listening"), ours],
+            home: dir.path().to_path_buf(),
+        };
+        let error = daemon
+            .send_waiting_chat(waiting_chat_body())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "[turn_failed] transcript unavailable");
+        assert_eq!(handler.chats.load(Ordering::Relaxed), 1);
+        stop.send(true).unwrap();
+    }
+
+    #[tokio::test]
+    async fn waiting_chat_does_not_fall_through_after_a_transport_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (stop, shutdown) = watch::channel(false);
+        let fallback = test_endpoint(dir.path(), "fallback");
+        let handler = serve_fixed(
+            &fallback,
+            |id| Response::ok(id, json!({"resent":true})),
+            shutdown,
+        )
+        .await;
+        let first = test_endpoint(dir.path(), "disconnect");
+        #[cfg(windows)]
+        let listener = {
+            let ipc::Endpoint::Pipe(name) = &first;
+            tokio::net::windows::named_pipe::ServerOptions::new()
+                .first_pipe_instance(true)
+                .create(name)
+                .unwrap()
+        };
+        #[cfg(unix)]
+        let listener = {
+            let ipc::Endpoint::Socket(path) = &first;
+            tokio::net::UnixListener::bind(path).unwrap()
+        };
+        // 先读完整请求再断开：回合可能已经执行，不能再发往回退端点。
+        let received = tokio::spawn(async move {
+            #[cfg(windows)]
+            let mut stream = {
+                listener.connect().await.unwrap();
+                listener
+            };
+            #[cfg(unix)]
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let frame = ipc::read_frame(&mut stream).await.unwrap().unwrap();
+            serde_json::from_value::<Request>(frame).unwrap()
+        });
+        let daemon = Daemon {
+            endpoints: vec![first, fallback],
+            home: dir.path().to_path_buf(),
+        };
+        daemon
+            .send_waiting_chat(waiting_chat_body())
+            .await
+            .unwrap_err();
+        let request = received.await.unwrap();
+        assert!(matches!(request.body, RequestBody::Chat { wait: true, .. }));
+        assert_eq!(request.idempotency_key, None);
+        assert_eq!(handler.chats.load(Ordering::Relaxed), 0);
+        stop.send(true).unwrap();
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //!
 //! - 传输：Windows 命名管道 / Unix 域套接字，**不监听任何 TCP 端口**。
 //! - 帧格式：4 字节大端长度 + UTF-8 JSON；JSON 内含 `v`（协议版本）与 `id`（请求/响应关联）。
-//! - 幂等：`Chat` / `SetModel` / `SetEffort` 可带 `idempotency_key`，
+//! - 幂等：普通（不等回合）的 `Chat`、`SetModel` 与 `SetEffort` 可带 `idempotency_key`，
 //!   服务端保留短期去重表，重放返回原结果。
 //!
 //! 本模块只负责“把请求送进去、把响应用回来”，不包含任何业务判断；
@@ -66,6 +66,9 @@ pub enum RequestBody {
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
+        /// 省略时只确认接受；`false` 不写入帧，以保持原有请求字节不变。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
     },
     /// 列出白名单里的模型与当前模型。
     ModelList,
@@ -179,12 +182,12 @@ impl Request {
         self
     }
 
-    /// 该请求是否要求幂等处理。
+    /// 该请求是否要求幂等处理。等待回合的 `Chat` 不读写幂等表：回复是明文，不能缓存。
     pub fn wants_idempotency(&self) -> bool {
         self.idempotency_key.is_some()
             && matches!(
                 self.body,
-                RequestBody::Chat { .. }
+                RequestBody::Chat { wait: false, .. }
                     | RequestBody::SetModel { .. }
                     | RequestBody::SetEffort { .. }
             )
@@ -511,10 +514,25 @@ mod tests {
     }
 
     #[test]
+    fn no_wait_chat_keeps_the_legacy_json_bytes() {
+        let legacy = concat!(
+            r#"{"v":1,"id":"chat-1","idempotency_key":"chat-1","home":"/instance","type":"chat","#,
+            r#""message":"hello","scope":"group:7"}"#,
+        );
+        let request: Request = serde_json::from_str(legacy).unwrap();
+        assert!(matches!(
+            request.body,
+            RequestBody::Chat { wait: false, .. }
+        ));
+        assert_eq!(serde_json::to_string(&request).unwrap(), legacy);
+    }
+
+    #[test]
     fn idempotency_only_for_mutating_bodies() {
         let chat = Request::new(RequestBody::Chat {
             message: "hi".to_owned(),
             scope: None,
+            wait: false,
         })
         .with_idempotency("k1");
         assert!(chat.wants_idempotency());
@@ -564,9 +582,22 @@ mod endpoint_tests {
 ///
 /// 设计 §12 要求 IPC 用真实端点测试，而不是只用内存流模拟。
 #[cfg(test)]
-mod e2e_tests {
+pub(crate) mod e2e_tests {
     use super::*;
     use serde_json::json;
+
+    /// 本测试独占的端点；Unix 下套接字放在临时目录里。
+    pub(crate) fn test_endpoint(dir: &std::path::Path, tag: &str) -> Endpoint {
+        #[cfg(windows)]
+        {
+            let _ = dir;
+            Endpoint::Pipe(format!(r"\\.\pipe\sbot-test-{tag}-{}", new_request_id()))
+        }
+        #[cfg(unix)]
+        {
+            Endpoint::Socket(dir.join(format!("{tag}.sock")))
+        }
+    }
 
     /// 最小处理器：`Status` 返回固定载荷，其余返回错误。
     struct EchoHandler;
@@ -583,7 +614,7 @@ mod e2e_tests {
     }
 
     /// 等待服务端就绪：命名管道/UDS 的创建是异步的，客户端需要重试连接。
-    async fn connect_with_retry(endpoint: &Endpoint) -> Client {
+    pub(crate) async fn connect_with_retry(endpoint: &Endpoint) -> Client {
         for _ in 0..100 {
             if let Ok(client) = Client::connect(endpoint).await {
                 return client;

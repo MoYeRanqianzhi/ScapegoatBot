@@ -27,6 +27,7 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::adapters::AdapterManager;
+use crate::agent::StopReason;
 use crate::agent::queue::ChatQueue;
 use crate::agent::runner::{Runner, RuntimeOps};
 use crate::config::{AuthFile, LoadedConfig, ModelsFile, SbotConfig};
@@ -683,14 +684,14 @@ impl Runtime {
         Ok(json!({ "thinking_level": level }))
     }
 
-    /// `sbot chat`：校验、存下这条输入，然后在后台跑一个控制回合。
+    /// `sbot chat`：校验并存下输入，启动独立的控制回合。失败时返回 `(错误码, 说明)`。
     ///
-    /// 返回时回合还没跑完：命令只确认“已接受”，结果看日志里的 `control turn finished` /
-    /// `control turn failed`。失败时返回 `(错误码, 说明)`。
-    fn accept_chat(
+    /// 默认只确认“已接受”；等待模式额外返回回复与停止原因。两种模式都会写回合结果日志。
+    async fn accept_chat(
         &self,
         message: String,
         scope: Option<String>,
+        wait: bool,
     ) -> Result<serde_json::Value, (&'static str, String)> {
         if message.trim().is_empty() {
             return Err(("bad_request", "message must not be empty".to_owned()));
@@ -730,8 +731,10 @@ impl Runtime {
             .insert_control_input(&sealed, "cli")
             .map_err(|error| ("internal", format!("cannot store input: {error}")))?;
         let runner = Arc::clone(&agent.runner);
-        tokio::spawn(async move {
-            match runner.run_control(&message, control_id, scope).await {
+        // 输入已落库；等待方被取消时只会丢掉 JoinHandle，不会取消回合及其写入和日志。
+        let turn = tokio::spawn(async move {
+            let result = runner.run_control(&message, control_id, scope).await;
+            match &result {
                 Ok(outcome) => info!(
                     stop = ?outcome.stop_reason,
                     turns = outcome.turns,
@@ -739,12 +742,34 @@ impl Runtime {
                 ),
                 Err(error) => warn!(%error, "control turn failed"),
             }
+            result
         });
-        Ok(json!({
+        let mut accepted = json!({
             "accepted": true,
             "control_id": control_id,
             "scope": scope.map(|chat| chat.to_string()),
-        }))
+        });
+        if wait {
+            let outcome = turn
+                .await
+                .map_err(|error| ("turn_failed", error.to_string()))?
+                .map_err(|error| ("turn_failed", error.to_string()))?;
+            // 循环可能因为超限或被闸拦下而停在一条更早的助手消息之后；这些原因优先。
+            let stop_reason = if outcome.stop_reason == StopReason::EndTurn
+                && let Some(assistant) = &outcome.final_assistant
+            {
+                assistant.stop_reason
+            } else {
+                outcome.stop_reason
+            };
+            let reply = outcome
+                .final_assistant
+                .map(|assistant| assistant.text)
+                .unwrap_or_default();
+            accepted["stop_reason"] = json!(stop_reason);
+            accepted["reply"] = serde_json::Value::String(reply);
+        }
+        Ok(accepted)
     }
 
     async fn dispatch(&self, request: Request) -> Response {
@@ -764,17 +789,16 @@ impl Runtime {
                 });
                 Response::ok(id, json!({ "stopping": true }))
             }
-            RequestBody::Ai { action } => match action {
-                AiAction::Start => {
-                    self.ai_enabled.store(true, Ordering::Relaxed);
-                    Response::ok(id, json!({ "ai_enabled": true }))
-                }
-                AiAction::Stop => {
-                    self.ai_enabled.store(false, Ordering::Relaxed);
-                    Response::ok(id, json!({ "ai_enabled": false }))
-                }
-            },
-            RequestBody::Chat { message, scope } => match self.accept_chat(message, scope) {
+            RequestBody::Ai { action } => {
+                let enabled = action == AiAction::Start;
+                self.ai_enabled.store(enabled, Ordering::Relaxed);
+                Response::ok(id, json!({ "ai_enabled": enabled }))
+            }
+            RequestBody::Chat {
+                message,
+                scope,
+                wait,
+            } => match self.accept_chat(message, scope, wait).await {
                 Ok(payload) => Response::ok(id, payload),
                 Err((code, reason)) => Response::error(id, code, reason),
             },
@@ -1019,5 +1043,450 @@ mod tests {
         // 不存在的目录不可能是本实例。
         let missing = own.path().join("missing").display().to_string();
         assert!(check_instance(Some(&missing), own.path(), "scapegoat-bot").is_err());
+    }
+
+    mod chat {
+        use super::*;
+        use crate::agent::AgentMessage;
+        use crate::config::models::Protocol;
+        use crate::ipc::e2e_tests::{connect_with_retry, test_endpoint};
+        use crate::providers::{EventReceiver, LlmRequest, Provider, ProviderError, ProviderEvent};
+        use std::collections::VecDeque;
+        use std::path::Path;
+        use std::sync::Mutex;
+        use std::time::Duration;
+        use tokio::sync::Notify;
+        use tokio::time::timeout;
+
+        #[derive(Default)]
+        struct BlockedModel {
+            entered: Notify,
+            release: Notify,
+        }
+
+        struct ScriptedProvider {
+            turns: Mutex<VecDeque<Vec<ProviderEvent>>>,
+            block: Option<Arc<BlockedModel>>,
+        }
+
+        #[async_trait::async_trait]
+        impl Provider for ScriptedProvider {
+            fn protocol(&self) -> Protocol {
+                Protocol::Chat
+            }
+
+            fn model_id(&self) -> &str {
+                "test"
+            }
+
+            async fn stream(&self, _: LlmRequest) -> Result<EventReceiver, ProviderError> {
+                if let Some(block) = &self.block {
+                    block.entered.notify_one();
+                    block.release.notified().await;
+                }
+                let events = self
+                    .turns
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("unexpected model request");
+                let (tx, rx) = tokio::sync::mpsc::channel(events.len());
+                for event in events {
+                    tx.try_send(event).unwrap();
+                }
+                Ok(rx)
+            }
+        }
+
+        /// 正常装配 transcript、runner 和运行态，只替换模型流；不启动 NapCat 或辅助模型。
+        /// 每个会触发控制回合日志的测试都带线程内订阅者，否则并行时先发日志的线程可能把该
+        /// 日志点注册为不感兴趣，导致别的测试读不到日志。
+        async fn runtime(
+            dir: &Path,
+            turns: Vec<Vec<ProviderEvent>>,
+            block: Option<Arc<BlockedModel>>,
+        ) -> (Arc<Runtime>, ChatLog, tracing::subscriber::DefaultGuard) {
+            let paths = SbotPaths::from_home(dir);
+            paths.ensure_layout().unwrap();
+            let mut config = SbotConfig::default();
+            config.storage.path = "data".to_owned();
+            config.agent.model = "test/test".to_owned();
+            config.agent.fallback_models.clear();
+            config.agent.max_steps = 2;
+            config.security.guard.enabled = false;
+            config.memory.enabled = false;
+            config.memory.review = crate::config::MemoryReviewMode::Off;
+            config.swarm.enabled = false;
+            let loaded = LoadedConfig {
+                config,
+                path: paths.config_file(),
+                dir: dir.to_path_buf(),
+                overrides: Vec::new(),
+            };
+            let models = ModelsFile::parse(
+                r#"{"providers":{"test":{
+                "api":"chat","base_url":"http://127.0.0.1:0","models":[{"id":"test"}]
+            }}}"#,
+            )
+            .unwrap();
+            let auth = AuthFile::parse(r#"{"providers":{"test":{"api_key":"fixture"}}}"#).unwrap();
+            let lock = InstanceLock::acquire(&paths.instance_lock()).unwrap();
+            let Stores {
+                db,
+                key,
+                vfs,
+                messages,
+                sessions,
+                turn_buffer,
+            } = open_stores(&paths, &loaded).unwrap();
+            let gate = open_gate(&loaded.config.security.guard, &auth, &db, &paths);
+            let handle = Arc::new(RwLock::new(loaded.clone()));
+            let ai_enabled = Arc::new(AtomicBool::new(true));
+            let agent = build_agent(AgentInputs {
+                loaded: &loaded,
+                config_handle: Arc::clone(&handle),
+                models: &models,
+                auth: &auth,
+                db: Arc::clone(&db),
+                key: Arc::clone(&key),
+                vfs: Arc::clone(&vfs),
+                messages: Arc::clone(&messages),
+                sessions: Arc::clone(&sessions),
+                turn_buffer,
+                gate: Arc::clone(&gate),
+                qq: Arc::new(QqClient::new("ws://127.0.0.1:0", None).unwrap()),
+                self_id: 10,
+                owner_qq: 10,
+                master_qq: 10,
+                ai_enabled: Arc::clone(&ai_enabled),
+                estop_file: paths.estop_file(),
+                agents_dir: dir.join("agents"),
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            agent.runner.provider_slot().write().unwrap().provider = Arc::new(ScriptedProvider {
+                turns: Mutex::new(turns.into()),
+                block,
+            });
+            let runtime = Arc::new(Runtime {
+                paths,
+                config: handle,
+                models,
+                auth,
+                db,
+                key,
+                vfs,
+                messages,
+                sessions,
+                gate,
+                ai_enabled,
+                agent: RwLock::new(AgentPhase::Running(agent)),
+                qq: std::sync::OnceLock::new(),
+                started_at: jiff::Timestamp::now(),
+                shutdown: watch::channel(false).0,
+                _instance_lock: lock,
+            });
+            let (log, subscriber) = ChatLog::capture();
+            (runtime, log, subscriber)
+        }
+
+        fn chat(wait: bool) -> Request {
+            Request::new(RequestBody::Chat {
+                message: "test input".to_owned(),
+                scope: Some("group:7".to_owned()),
+                wait,
+            })
+        }
+
+        fn stop(reason: StopReason) -> ProviderEvent {
+            ProviderEvent::Stop {
+                reason,
+                refusal: None,
+            }
+        }
+
+        fn text_turn(text: &str, reason: StopReason) -> Vec<ProviderEvent> {
+            vec![ProviderEvent::TextDelta(text.to_owned()), stop(reason)]
+        }
+
+        #[tokio::test]
+        async fn waiting_chat_returns_only_the_last_assistant_message() {
+            let dir = tempfile::tempdir().unwrap();
+            let script = vec![
+                vec![
+                    ProviderEvent::TextDelta("earlier text".to_owned()),
+                    ProviderEvent::ToolCallStart {
+                        index: 0,
+                        id: "call".to_owned(),
+                        name: "missing".to_owned(),
+                    },
+                    ProviderEvent::ToolCallArgumentsDelta {
+                        index: 0,
+                        delta: "{}".to_owned(),
+                    },
+                    stop(StopReason::ToolUse),
+                ],
+                vec![
+                    ProviderEvent::TextDelta("  前".to_owned()),
+                    ProviderEvent::ThinkingDelta("hidden thinking".to_owned()),
+                    ProviderEvent::TextDelta("后\n\n".to_owned()),
+                    stop(StopReason::EndTurn),
+                ],
+            ];
+            let (runtime, _log, _subscriber) = runtime(dir.path(), script, None).await;
+            let response = runtime
+                .handle(chat(true).with_idempotency("chat-test"))
+                .await;
+            assert!(response.ok);
+            assert_eq!(
+                response.payload.unwrap(),
+                json!({
+                    "accepted": true, "control_id": 1, "scope": "group:7", "stop_reason": "end_turn", "reply": "  前后\n\n"
+                })
+            );
+            // 即使请求带了幂等键，明文应答也不能进表；输入仍用原用途与 AAD 加密。
+            assert_eq!(runtime.db.idempotency_get("chat-test").unwrap(), None);
+            let sealed: Vec<u8> = runtime
+                .db
+                .lock()
+                .query_row(
+                    "SELECT text_enc FROM control_inputs WHERE id = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                runtime
+                    .key
+                    .open("control", b"control_inputs.text_enc", &sealed)
+                    .unwrap(),
+                b"test input"
+            );
+        }
+
+        #[tokio::test]
+        async fn waiting_chat_does_not_fall_back_to_an_earlier_answer() {
+            let dir = tempfile::tempdir().unwrap();
+            let (runtime, _log, _subscriber) = runtime(
+                dir.path(),
+                vec![
+                    text_turn("earlier text in this turn", StopReason::PauseTurn),
+                    vec![
+                        ProviderEvent::ThinkingDelta("thinking only".to_owned()),
+                        stop(StopReason::EndTurn),
+                    ],
+                    text_turn("a previous turn's answer", StopReason::EndTurn),
+                    vec![ProviderEvent::Error(ProviderError::new(
+                        crate::providers::ProviderErrorKind::InvalidRequest,
+                        "no assistant message",
+                    ))],
+                ],
+                None,
+            )
+            .await;
+            let payload = runtime.handle(chat(true)).await.payload.unwrap();
+            assert_eq!(payload["stop_reason"], "end_turn");
+            assert_eq!(payload["reply"], "");
+            let payload = runtime.handle(chat(true)).await.payload.unwrap();
+            assert_eq!(payload["reply"], "a previous turn's answer");
+            let payload = runtime.handle(chat(true)).await.payload.unwrap();
+            assert_eq!(payload["stop_reason"], "error");
+            assert_eq!(payload["reply"], "");
+        }
+
+        #[tokio::test]
+        async fn waiting_chat_reports_text_truncation_without_changing_the_loop_log() {
+            let dir = tempfile::tempdir().unwrap();
+            let (runtime, log, _subscriber) = runtime(
+                dir.path(),
+                vec![text_turn("partial answer", StopReason::MaxTokens)],
+                None,
+            )
+            .await;
+            let response = runtime.handle(chat(true)).await;
+            assert!(response.ok);
+            let payload = response.payload.unwrap();
+            assert_eq!(payload["stop_reason"], "max_tokens");
+            assert_eq!(payload["reply"], "partial answer");
+            let log = log.text();
+            assert!(
+                log.contains("control turn finished stop=EndTurn turns=1"),
+                "{log}"
+            );
+            assert!(!log.contains("partial answer"), "{log}");
+        }
+
+        #[tokio::test]
+        async fn waiting_chat_prefers_the_loop_reason_when_a_limit_ends_the_turn() {
+            let dir = tempfile::tempdir().unwrap();
+            let (runtime, _log, _subscriber) = runtime(
+                dir.path(),
+                vec![
+                    text_turn("before pause", StopReason::PauseTurn),
+                    text_turn("at the limit", StopReason::PauseTurn),
+                ],
+                None,
+            )
+            .await;
+            let payload = runtime.handle(chat(true)).await.payload.unwrap();
+            assert_eq!(payload["stop_reason"], "error");
+            assert_eq!(payload["reply"], "at the limit");
+        }
+
+        #[tokio::test]
+        async fn waiting_chat_returns_turn_failed_if_the_transcript_cannot_be_written() {
+            let dir = tempfile::tempdir().unwrap();
+            let (runtime, log, _subscriber) = runtime(dir.path(), Vec::new(), None).await;
+            runtime
+                .db
+                .lock()
+                .execute_batch(
+                    "CREATE TRIGGER fail_chat_transcript BEFORE UPDATE ON transcript_files
+                 BEGIN SELECT RAISE(ABORT, 'chat transcript unavailable'); END;",
+                )
+                .unwrap();
+            let response = runtime.handle(chat(true)).await;
+            assert!(!response.ok, "a failed turn was acknowledged: {response:?}");
+            let error = response.error.unwrap();
+            assert_eq!(error.code, "turn_failed");
+            assert!(error.message.contains("chat transcript unavailable"));
+            assert!(log.text().contains("control turn failed"));
+        }
+
+        /// 两条真实连接；只有在收到 status 后才放行 provider，防止测试不经意变成串行。
+        #[tokio::test]
+        async fn status_on_another_connection_completes_while_chat_is_waiting() {
+            let dir = tempfile::tempdir().unwrap();
+            let block = Arc::new(BlockedModel::default());
+            let (runtime, _log, _subscriber) = runtime(
+                dir.path(),
+                vec![text_turn("finished", StopReason::EndTurn)],
+                Some(block.clone()),
+            )
+            .await;
+            let endpoint = test_endpoint(dir.path(), "chat");
+            let server = tokio::spawn({
+                let endpoint = endpoint.clone();
+                let shutdown = runtime.shutdown.subscribe();
+                let runtime = Arc::clone(&runtime);
+                async move { ipc::serve(&endpoint, runtime, shutdown).await }
+            });
+            let mut client = connect_with_retry(&endpoint).await;
+            let waiter = tokio::spawn(async move { client.request(&chat(true)).await.unwrap() });
+            timeout(Duration::from_secs(5), async {
+                block.entered.notified().await;
+                let mut client = connect_with_retry(&endpoint).await;
+                let status = client
+                    .request(&Request::new(RequestBody::Status))
+                    .await
+                    .unwrap();
+                assert!(status.ok);
+                assert_eq!(status.payload.unwrap()["agent"]["state"], "running");
+                assert!(!waiter.is_finished());
+                block.release.notify_one();
+                assert_eq!(waiter.await.unwrap().payload.unwrap()["reply"], "finished");
+            })
+            .await
+            .expect("status must finish before the model is released");
+            runtime.shutdown.send(true).unwrap();
+            server.await.unwrap().unwrap();
+        }
+
+        #[derive(Clone, Default)]
+        struct ChatLog {
+            bytes: Arc<Mutex<Vec<u8>>>,
+            finished: Arc<Notify>,
+        }
+
+        impl std::io::Write for ChatLog {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.bytes.lock().unwrap().extend_from_slice(buf);
+                if String::from_utf8_lossy(buf).contains("control turn finished") {
+                    self.finished.notify_one();
+                }
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl ChatLog {
+            fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+                let log = Self::default();
+                let writer = log.clone();
+                let subscriber = tracing_subscriber::fmt()
+                    .without_time()
+                    .with_ansi(false)
+                    .with_writer(move || writer.clone())
+                    .finish();
+                (log, tracing::subscriber::set_default(subscriber))
+            }
+
+            fn text(&self) -> String {
+                String::from_utf8(self.bytes.lock().unwrap().clone()).unwrap()
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn dropping_the_chat_waiter_keeps_the_turn_running() {
+            let dir = tempfile::tempdir().unwrap();
+            let block = Arc::new(BlockedModel::default());
+            let (runtime, log, _subscriber) = runtime(
+                dir.path(),
+                vec![text_turn("detached answer", StopReason::EndTurn)],
+                Some(block.clone()),
+            )
+            .await;
+            let waiter = tokio::spawn({
+                let runtime = Arc::clone(&runtime);
+                async move { runtime.handle(chat(true)).await }
+            });
+            timeout(Duration::from_secs(5), block.entered.notified())
+                .await
+                .unwrap();
+            // 直接丢弃 Handler future：仅关掉 IPC 客户端时，连接任务可能仍在等 Handler。
+            waiter.abort();
+            assert!(waiter.await.unwrap_err().is_cancelled());
+            block.release.notify_one();
+            timeout(Duration::from_secs(5), log.finished.notified())
+                .await
+                .unwrap();
+            let segment = runtime.sessions.current().unwrap();
+            let messages = runtime.sessions.read_segment(&segment.file).unwrap();
+            assert!(
+                matches!(messages.last(), Some(AgentMessage::Assistant(reply)) if reply.text() == "detached answer")
+            );
+            assert!(!log.text().contains("detached answer"));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn no_wait_chat_still_acknowledges_without_waiting_for_the_model() {
+            let dir = tempfile::tempdir().unwrap();
+            let block = Arc::new(BlockedModel::default());
+            let (runtime, log, _subscriber) = runtime(
+                dir.path(),
+                vec![text_turn("background answer", StopReason::EndTurn)],
+                Some(block.clone()),
+            )
+            .await;
+            let response = timeout(
+                Duration::from_secs(5),
+                runtime.handle(chat(false).with_idempotency("chat-test")),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                response.payload.unwrap(),
+                json!({ "accepted": true, "control_id": 1, "scope": "group:7" })
+            );
+            assert!(runtime.db.idempotency_get("chat-test").unwrap().is_some());
+            block.release.notify_one();
+            timeout(Duration::from_secs(5), log.finished.notified())
+                .await
+                .unwrap();
+        }
     }
 }

@@ -75,6 +75,7 @@ impl Runner {
                 stop_reason: crate::agent::StopReason::Aborted,
                 usage: Default::default(),
                 turns: 0,
+                final_assistant: None,
             });
         }
         let sessions = Arc::clone(&self.deps.sessions);
