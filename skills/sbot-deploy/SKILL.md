@@ -148,7 +148,9 @@ sbot chat --wait "Reply with exactly: live-ok"
 @ 本账号（含 @全体）的消息，以及主人发来的消息；**别人发来的私聊只进收件箱，不会触发
 回复**，拿它来验证会以为没部署好。日志里出现 `turn completed` 就是整条链路通了。
 
-`sbot doctor` 可以随时跑：只读地检查配置、凭据、密钥与数据库，守护进程没在跑也能用。
+`sbot doctor` 可以随时跑：只读地检查配置、凭据、密钥与数据库，守护进程没在跑也能用。在第一次
+`sbot start` 之前跑，它会把还没有的主密钥与数据库报成 `ERROR`：这两样是第一次启动时才建的，
+不是配置错了。
 
 ## 不接 QQ 的实例
 
@@ -161,12 +163,13 @@ enabled = false
 ```
 
 （`url` 可以留着，不会被用到。）`auth.json` 只需要模型的 key。最好在**第一次** `sbot start`
-之前就把 `sbot.toml` 写好（已经存在的文件启动时不会被改动）：否则第一次启动用的是默认配置，
-会去连 `ws://127.0.0.1:3001`，那里恰好有 NapCat 的话就会登录上去。改了的话重启。之后：
+之前就把 `sbot.toml` 写好（目录还不存在就先建：`mkdir -p ~/.sbot`，设了 `SBOT_HOME` 就建那个
+目录；已经存在的文件启动时不会被改动）：否则第一次启动用的是默认配置，会去连
+`ws://127.0.0.1:3001`，那里恰好有 NapCat 的话就会登录上去。改了的话重启。之后：
 
 - 不建 NapCat 连接、不等登录，`agent.state` 从 `starting` 直接到 `running`；日志有一条
   `NapCat is disabled; the agent runs without a chat channel`。`sbot status` 里
-  `napcat.enabled` 是 `false`，`agent.self_id` 是 `null`；
+  `napcat.enabled` 是 `false`，`agent.self_id` 是 `null`（`mode` 仍照配置显示，只是不起作用）；
 - 和它说话只有控制通道：`sbot chat --wait "…"` 打印它的回答。`--scope` 指的是 QQ 会话，这时
   会被拒绝（`--scope needs [napcat].enabled = true`）；
 - 唤醒它的是你、定时器与其它 monitor（`timer` / `stream` / `internal`）。启用的 `qq` 源 monitor

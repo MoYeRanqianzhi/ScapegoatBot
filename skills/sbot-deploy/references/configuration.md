@@ -281,6 +281,9 @@ deliver = { as = "prompt", prompt = "早上的例行检查：读 /notes/inbox.md
 ```
 
 省略的键取默认值：`when` 省略 = 这个源的每个事件都投递，`deliver.to` 默认 `main`。
+`/notes/...` 是 agent 自己 VFS 里的路径，不是宿主机的目录：宿主机上的文件 agent 读不到，要
+让它处理就给它一个读文件的适配器或 MCP 服务器。每个回合 agent 都看得到当前的本地时间，prompt
+里可以直接说“今天”。
 
 `timer` 三选一，都按本地时间：
 

@@ -9,9 +9,10 @@ sbot doctor          # 只读检查配置、凭据、密钥、数据库与索引
 
 `doctor` 不修数据；它报 `ERROR` 的地方按提示修。它不启动 MCP 服务器与适配器，也不连 NapCat。
 
-日志写到 stderr，默认级别 `info`；stderr 是终端时带颜色，接到文件或管道时不带。要看下面标着
-“debug”的行，用环境变量 `RUST_LOG=debug` 启动。由服务管理器托管时日志在它那里
-（`journalctl -u sbot`）；用 `sbot restart` 拉起的进程没有日志（输出接到空设备）。
+日志写到 stderr，默认级别 `info`；stderr 是终端时带颜色，接到文件或管道时不带。每行开头的时间
+是 UTC（结尾的 `Z`），定时器却按本地时间，对照时要换算。要看下面标着“debug”的行，用环境
+变量 `RUST_LOG=debug` 启动。由服务管理器托管时日志在它那里（`journalctl -u sbot`）；用
+`sbot restart` 拉起的进程没有日志（输出接到空设备）。
 
 ## 守护进程起不来
 
