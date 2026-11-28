@@ -55,8 +55,8 @@
   `restart_pending` 还是 `failed`（后两个带原因）；读状态不会等待或重启适配器。适配器启动或
   重启成功时日志写 `adapter ready`。
 - `sbot chat --wait`：等这个控制回合跑完，把模型最后的回答打印在终端上（stdout 上只有回答
-  本身）；回答被截断或回合提前结束时 stderr 另有一行 `turn ended early: <原因>`，回合失败时
-  命令以 `turn_failed` 报错。不加 `--wait` 时行为不变。以前控制通道的回答在宿主机上看不到，
+  本身）；回答被截断或回合提前结束时 stderr 另有一行 `turn ended early: <原因>`；模型调用失败时
+  stderr 上是 `turn failed: <provider 的报错>`、退出码 1。不加 `--wait` 时行为不变。以前控制通道的回答在宿主机上看不到，
   只能等 agent 在 QQ 上发消息或者翻日志。
 - 压缩摘要提前在后台准备：上下文到压缩阈值的 80%（`[compaction].precompact_percent`，0 关闭）
   后，回合一结束就在后台请求摘要，下一个回合开头直接装上，准备期间新到的消息原样接在后面。

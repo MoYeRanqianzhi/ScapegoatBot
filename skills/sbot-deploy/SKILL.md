@@ -83,7 +83,7 @@ sbot start
 ```
 
 `start` 是前台进程，`Ctrl-C` 停止。第一次启动会建好 `~/.sbot/`：写一份默认的 `sbot.toml`
-（已经有就不动）、生成主密钥 `key`（权限 0600）、建数据库并跑迁移、往 agent 的虚拟文件系统
+（已经有就不动）、生成主密钥 `key`（Unix 上权限 0600）、建数据库并跑迁移、往 agent 的虚拟文件系统
 里写入初始文件。然后它会一直等 NapCat（`[napcat].enabled = false` 时不等，直接建 agent）。
 
 另开一个终端，写两份文件。`~/.sbot/sbot.toml` 最小可用的内容：
@@ -138,8 +138,9 @@ sbot chat --wait "Reply with exactly: live-ok"
 ```
 
 `--wait` 等回合跑完，把模型的回答打印在终端上：看到 `live-ok` 就说明模型调用、凭据与落盘
-都通了。失败时命令报错，后面跟着原因（多半是 key 或地址不对）；守护进程的日志里同时有一条
-`control turn failed`。
+都通了。模型调用失败时 stderr 上是 `turn failed: <provider 的报错>`、退出码 1（多半是 key、
+地址或网络不对；`HTTP 401` / `403` 先查 key）；守护进程的日志里对应的是一条 `agent error …`
+和 `control turn finished stop=Error`。
 
 接了 QQ 的话，再走一次真实的 QQ 路径：在一个它在的群里，用别的号 @ 它。默认只有两种消息会唤醒它——
 @ 本账号（含 @全体）的消息，以及主人发来的消息；**别人发来的私聊只进收件箱，不会触发
@@ -156,7 +157,9 @@ sbot chat --wait "Reply with exactly: live-ok"
 enabled = false
 ```
 
-（`url` 可以留着，不会被用到。）`auth.json` 只需要模型的 key。重启后：
+（`url` 可以留着，不会被用到。）`auth.json` 只需要模型的 key。最好在**第一次** `sbot start`
+之前就把 `sbot.toml` 写好（已经存在的文件启动时不会被改动）：否则第一次启动用的是默认配置，
+会去连 `ws://127.0.0.1:3001`，那里恰好有 NapCat 的话就会登录上去。改了的话重启。之后：
 
 - 不建 NapCat 连接、不等登录，`agent.state` 从 `starting` 直接到 `running`；日志有一条
   `NapCat is disabled; the agent runs without a chat channel`。`sbot status` 里
@@ -169,7 +172,14 @@ enabled = false
 - `napcat.*` 动作不存在，agent 的提示词换成一份不讲 QQ 的版本；适配器照常启动、照常可用，
   想让它能通知你，就给它一个发通知的适配器（`sbot docs sbot-adapters`）；
 - `[agent].mode`、`owner_qq`、`master` 不起作用，`companion` 也不要求填 `owner_qq`。只有
-  `sbot chat` 的回合带 owner intent。
+  `sbot chat` 的回合带 owner intent；
+- 定时器等 monitor 回合里 agent 说的话谁也看不到。要它定时做的事，在 monitor 的提示里让它把
+  结果写进自己的文件（例如 `/notes/daily.md`），之后用 `sbot chat --wait` 问它；提示词也教了它
+  这样做。定时器的写法：`sbot docs sbot-deploy configuration` 的 `[[monitor]]`；
+- agent 的文件在它自己的加密文件系统（VFS）里，读不到宿主机的目录；要让它处理宿主机上的
+  文件，给它一个读文件的适配器或 MCP 服务器；
+- `sbot doctor` 在没配安全闸分类器时会有一条 `security.guard.api_key is missing` 的警告：默认的
+  `shadow` 模式下只是少了分类器那一层记录，不影响运行（见 `[security.guard]`）。
 
 要接回 QQ：删掉 `enabled = false`（默认是 `true`），按第 2 步接好 NapCat，重启。
 
@@ -232,7 +242,7 @@ Windows 上用任务计划程序（“失败时重新启动”）或 NSSM / WinS
   sbot.toml           主配置（不含任何凭据）
   models.json         自定义的模型清单（可以没有）
   auth.json           凭据，明文，只在本机
-  key                 主密钥（0600）；丢了，全部历史再也解不开
+  key                 主密钥（Unix 上 0600）；丢了，全部历史再也解不开
   ESTOP               存在即暂停新回合（sbot pause 写、sbot resume 删）
   SECURITY_HOLD       存在即处于 hold
   data/

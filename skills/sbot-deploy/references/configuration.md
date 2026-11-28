@@ -32,6 +32,10 @@ SBOT__AGENT__MAX_STEPS=32
 环境变量够不到表数组里的项（`[[monitor]]`、`[[mcp.servers]]`、`[[adapters]]`、`[[hooks.events]]`）：键名里没有
 写“第几项”的办法。普通的嵌套表可以（`SBOT__SECURITY__GUARD__MODE`）。
 
+旧版本第一次启动写出的 `sbot.toml` 里有 `monitor = []`、`adapters = []`（以及 `[mcp]` 下的
+`servers = []`、`[hooks]` 下的 `events = []`）这样的空列表。要在文件里加 `[[monitor]]` 之类的
+块，先删掉对应的那一行，否则 TOML 报 `duplicate key`，守护进程起不来。
+
 `models_file` / `auth_file` 可以在 `sbot.toml` 里改成绝对路径或相对配置文件目录的路径。
 
 ## 什么时候生效
@@ -261,6 +265,17 @@ lifecycle = { idle_only = false, max_events = 1000 }
 好友 / 加群请求是 `request:<种类>`。具体的种类名就是 NapCat 上报的名字，可以先让 agent 读
 `/system/events` 看实际出现过哪些。`source = { qq = { backlog = "inbox" } }` 在加载时把
 匹配的未读消息补投一次并标为已读（只能写在配置文件里）。
+
+定时器的完整例子（每天早上 8 点让 agent 做一件事）：
+
+```toml
+[[monitor]]
+name = "morning"
+source = { timer = { at = "08:00" } }
+deliver = { as = "prompt", prompt = "早上的例行检查：读 /notes/inbox.md，把要点写进 /notes/daily.md。" }
+```
+
+省略的键取默认值：`when` 省略 = 这个源的每个事件都投递，`deliver.to` 默认 `main`。
 
 `timer` 三选一，都按本地时间：
 

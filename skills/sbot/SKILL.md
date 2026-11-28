@@ -75,7 +75,8 @@ sbot doctor          # 只读自检：配置、凭据、密钥、数据库；守
 - **VFS**：agent 眼里的文件系统，存在加密的数据库里，不是宿主机的目录。`/AGENTS.md`、
   `/USER.md`、`/MEMORY.md` 是它自己的文件；`/messages`、`/inbox`、`/config`、`/system`
   是运行时生成的视图。你在宿主机上看不到这些路径——要读写它们，用 `sbot chat` 让
-  agent 自己做。
+  agent 自己做。反过来，agent 也读不到宿主机的目录：要让它处理宿主机上的文件，给它一个
+  读文件的适配器（`sbot-adapters`）或 MCP 服务器。
 - **hold**：安全闸判定危险后的熔断：所有 QQ 动作（以及标了 `blocked_in_hold` 的适配器动作）
   被拒绝，回合照常跑。它没有超时，由 agent 自己复核上下文后解除。
 

@@ -76,11 +76,13 @@ sbot chat --scope group:123456 --wait "这个群里今天在聊什么？总结�
 
 - **加 `--wait`**：命令等回合跑完，把模型最后的回答原样打印在终端上（stdout 上只有回答本身，
   方便脚本接住）。回答被截断或回合提前结束时，stderr 上另有一行 `turn ended early: <原因>`
-  （例如 `max_tokens`）。回合失败时命令报错（`turn_failed`），带着原因。等待期间按 `Ctrl-C`
-  只是不再等，回合照常跑完。
+  （例如 `max_tokens`）。模型调用失败时 stderr 上是 `turn failed: <原因>`、退出码 1。等待期间
+  按 `Ctrl-C` 只是不再等，回合照常跑完。
 - **不加**：命令马上返回 `{"accepted": true, "control_id": …}`，回合在后台跑，模型的回答不打印。
   结果要看它做了什么（发出的 QQ 消息、改动的文件）和日志——
-  `control turn finished stop=EndTurn` 是正常结束，`control turn failed` 后面跟着原因。
+  `control turn finished stop=EndTurn` 是正常结束；模型调用失败时先有一条 `agent error …`（带
+  provider 的报错），再是 `control turn finished stop=Error`；回合根本没能开始时是
+  `control turn failed`，后面跟着原因。
   适合不需要回答的指令。
 
 跑不了的时候命令直接报错而不是排队：`not_ready`（agent 还没建起来）、`ai_stopped`
