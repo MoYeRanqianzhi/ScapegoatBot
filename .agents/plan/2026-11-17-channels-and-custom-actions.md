@@ -211,3 +211,32 @@ A – D 各自都能独立发版、独立验证。E 值得单独再写一份设�
   没声明属性的动作按最严处理、配置放宽属性会被拒绝。
 - D：集成测试在 `[napcat].enabled = false` 下启动，`sbot chat` 能跑完一个回合，`api.list`
   里没有渠道动作，静态提示词里没有 QQ 发送的段落。
+
+## 进度与决定
+
+- 2026-11-29 Codex：从 `main` 的 `565b3d8` 建 `codex/action-attributes`。预检 A 的第 6 步时，
+  原样 `rg` 还命中 `src/config/sections/monitor.rs:347` 与 `src/swarm/mod.rs:665` 的 `strip_prefix("agent:")`。
+  前者校验 monitor 的投递地址，后者按标签查找子代理实例，均不读取 action 名。保持此次纯重构范围就会保留两行，
+  与第 6 步“只剩注册表构建、列表过滤和等价测试”的验收条件不符。等负责人确认能否将这两处列为已知非 action 命中；
+  尚未改源码或运行等价测试。`tests/napcat_api.rs:433` 仍用 `ActionSpec::namespace()` 枚举 NapCat 动作，
+  按不改既有测试与“无人使用才删”的条件，应保留该方法，不能据 `src` 的搜索结果单独判断。
+- 2026-11-29 负责人（修订 2）：保留第 6 步原样搜索。两个 `agent:` 投递地址解析列为非 action 命中，
+  不改 monitor 与子代理的投递路径。继续步骤 A，先给注册表加属性并跑等价测试，再切换各处策略。
+- 2026-11-29 Codex：注册表已声明 `Executor` 与 `Reach`。在旧 hold、分派、wire 派生和文件表规则仍原样时，
+  `test --locked --lib actions::tests::attributes_agree_with_the_old_prefix_rules -- --exact` 退出 0，1 通过。
+  等价测试遍历全表，核对 hold、分派、wire、Reach 和五条文件元数据；此时只有 `src/actions.rs` 和本计划有差异。
+- 2026-11-29 Codex：执行属性取代前缀分派、hold、子代理权限与 `[gate]` 的渠道判断；OneBot 动作名直接取
+  `Channel.wire`。五条文件动作的门禁元数据改为逐项声明。渠道的读取范围用 `ExternalRead`，发送范围与门禁的
+  变更判定用 `ExternalWrite`；等价测试已逐项核对这和旧查询类别 / `is_outbound()` 一致，策略链顺序不变。
+  `api.list` 仍用 `in_namespace` 做用户请求的过滤；保留集成测试所用的 `namespace()`，不再用于生产策略。
+- 2026-11-29 Codex：`api.list` 和 `api.help` 只新增 `reach` 字段，三个值是 `internal`、`external_read`、
+  `external_write`。`api_list_and_help_report_reach` 同时测渠道读、渠道写、主代理状态和进程内置下载；
+  加字段前该测试退出 101，`api.help` 的 `napcat.send_group_msg` 返回 `Null` 而非 `"external_write"`。
+- 2026-11-29 Codex：原样前缀核查退出 0，共六处：NapCat 构表一处、等价测试三处、修订 2 批准的两个
+  `agent:` 地址解析。`api.list` 的过滤传变量给 `in_namespace`，原命令限定字符串字面量，因此另查
+  `rg -n '\.in_namespace\(' src` 核对。`git diff --exit-code 565b3d8 -- src/config/sections/monitor.rs
+  src/swarm/mod.rs tests` 退出 0；两个地址解析及 `tests/` 未改。
+- 2026-11-29 Codex：A 的代码提交 `4d2a7b3`。动作名、可达错误和原有测试断言不变；`reach` 定向测试通过。
+  Windows 上 `cargo fmt --all -- --check`、`clippy --locked --all-targets -- -D warnings` 退出 0，
+  `test --locked --all-targets` 通过 637、失败 0、忽略 2（在线提供商测试），函数长度检查仍只列出
+  原有 `build_agent`。`local.*` 改名与其余扩展步骤未做，技能说明交由负责人同步。
