@@ -59,7 +59,7 @@ metadata:
   `llm_review = false`；`[memory].review = idle`；配额 VFS/消息 10 GB、transcript 2 GB；
   压缩 `reserve_tokens = 16384`、`keep_recent_tokens = 20000`。
 - **工具命名分层**：`API` 的 action 名要体现完整归属。图片处理是“本地工具 → 媒体 → 图片”，
-  所以是 `local.media.image.*`，不能直接 `image.*` 开头（用户 2026-11-07：“漏了前缀”）。
+  现在是 `native.media.image.*`（见 [[image-tools]]），不能直接 `image.*` 开头（用户 2026-11-07：“漏了前缀”）。
   新增 action 时先想清楚它在哪一层。
 - **图片与字体**：见 [[image-tools]] 与 [[feature-scope-correction]]（禁止内置字体）。
 - **提示词风格**：见 [[prompt-style]]。

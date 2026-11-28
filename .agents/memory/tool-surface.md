@@ -1,6 +1,6 @@
 ---
 name: tool-surface
-description: agent 的工具表由用户决定：没有 Memory / Download 工具；API 的前缀只是命名空间（local 要改名 native）、要可扩展到任意渠道；新增工具、改 action 命名或策略前先读
+description: agent 的工具表由用户决定：没有 Memory / Download 工具；API 的前缀只是命名空间（本机动作用 native）、要可扩展到任意渠道；新增工具、改 action 命名或策略前先读
 metadata:
   type: feedback
   scope: src/tools 的工具表、子代理工具表、system prompt 里的工具说明
@@ -13,7 +13,7 @@ metadata:
 
 - **记忆文件由文件工具直接读写**：`/MEMORY.md`、`/USER.md`、`/memory/**` 用 `Read` /
   `Write` / `Edit`，没有专门的记忆工具。
-- **下载是非必要功能，放进 `API`**（`local.*` 下的 action），不占一个顶层工具。
+- **下载是非必要功能，放进 `API`**（`native.*` 下的 action），不占一个顶层工具。
 - 推论：顶层工具表只放 agent 时刻都要用的基本能力；其余功能做成 `API` 的 action（命名
   要体现完整归属，见 [[design-decisions]] 的“工具命名分层”）。**新增顶层工具必须先得到用户
   同意**，设计文档里写了不等于用户同意。
@@ -30,9 +30,10 @@ metadata:
 全做**：属性代替前缀 → 改名 → 适配器进程提供自定义动作 → NapCat 可禁用 → 渠道抽象。后续事项见
 `.agents/TODO.md`。自定义 action / 渠道的开发与接入必须配 skill，见 [[docs-layout]]。
 
-步骤 A 的代码已实现，动作名未改。`ActionSpec.executor` 决定分派、hold 与子代理的执行限制；
+步骤 A 的属性和步骤 B 的改名均已实现；本机动作用 `native.*`，不保留旧名（见 [[image-tools]]）。
+`ActionSpec.executor` 决定分派、hold 与子代理的执行限制；
 `ActionSpec.reach` 区分本机、外部读取与对外写入，用于渠道的读写范围与变更确认；`api.list` 的每项与
-`api.help` 都公开这个字段。比如 `local.net.download` 是进程内置的 `ExternalRead`，不因访问网络而
+`api.help` 都公开这个字段。比如 `native.net.download` 是进程内置的 `ExternalRead`，不因访问网络而
 被 hold 拦截；`api.list` 的 `namespace` 仍按名称分层过滤，只为找动作，不参与门禁。
 
 **Evidence:** 用户 2026-11-10 原话：“我从来没有同意有工具Memory和Download，这都是私自
@@ -42,7 +43,7 @@ metadata:
 的可扩展性，用户可自行增加工具。对更多即时通讯的支持性，用户可自定义任意渠道并映射为API工具，
 也可以选择禁用napcat，更高自由度”。
 
-`src/actions.rs:116` 定义这两个属性，`src/tools/api.rs:332` 按执行者分派；`src/actions.rs:942`
+`src/actions.rs:116` 定义这两个属性，`src/tools/api.rs:342` 按执行者分派；`src/actions.rs:942`
 的等价测试逐项核对旧规则，随 `4d2a7b3` 的全量验证通过。
 
 **Recheck when:** 顶层工具表、记忆文件的写入方式、动作的命名、注册或门禁属性改变。

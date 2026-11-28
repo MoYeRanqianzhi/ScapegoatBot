@@ -240,3 +240,17 @@ A – D 各自都能独立发版、独立验证。E 值得单独再写一份设�
   Windows 上 `cargo fmt --all -- --check`、`clippy --locked --all-targets -- -D warnings` 退出 0，
   `test --locked --all-targets` 通过 637、失败 0、忽略 2（在线提供商测试），函数长度检查仍只列出
   原有 `build_agent`。`local.*` 改名与其余扩展步骤未做，技能说明交由负责人同步。
+- 2026-11-29 Codex：B 从 `main` 的 `b981d42` 建 `codex/native-namespace`。注册表的五个图片动作和一个下载动作改用
+  `native.*`；分派及属性不变。A 的等价测试与发现测试相应更换命名空间样例。对照基线检查，主提示词仅三行名称变化，
+  `API` 已准确说明自执行和公网下载，描述中只替换四处名称或名称示例；`local_only` 与提供商名字不改。
+- 2026-11-29 Codex：只有旧前缀替换后确有注册的名称才返回专门的拒绝提示，不作别名；不存在的旧名仍走普通候选逻辑。
+  加提示前 `test --locked --lib tools::api::tests::legacy_` 退出 101：图片和下载得到普通候选而不是指定提示（2 失败），
+  不存在的旧名不变（1 通过）。卫生测试按相对路径与行内语句仅豁免这两条真实旧名测试输入；运行时只匹配旧前缀，
+  不包含被扫描的完整旧动作名。技能仍由负责人修改，卫生测试不能跳过技能。
+- 2026-11-29 Codex：加拒绝提示后，三个定向测试通过。单独运行
+  `test --locked --test source_hygiene no_local_action_names_remain -- --exact` 退出 101，报告 12 条技能里的旧名，
+  `src/` 和 `assets/` 无未豁免命中；`skills/` 与基线相同，保留该测试对技能的检查。
+- 2026-11-29 Codex：B 的代码提交 `70ea7bc`。Windows 的格式、Clippy 与函数长度检查通过；全量测试退出 101，
+  640 通过、2 个在线测试忽略，唯一失败是 `no_local_action_names_remain`，12 条与单跑相同、均在 `skills/`。
+  全量遇到失败时未运行最后的 `mock_onebot` 示例，单跑该目标退出 0。技能、README 与变更日志留给负责人；
+  需同步文字的位置已列出，不放宽卫生测试。
