@@ -34,15 +34,10 @@ PR 本身没有动——合并 / 关闭 PR 没有得到用户的授权；内容�
 CHANGELOG；Codex 写代码与测试、跑检查，并且边做边把决定记进对应的计划文件。每个任务在
 `codex/<任务>` 分支上做，审完快进合并。
 
-- [ ] **依赖审查剩下的**（2026-11-28 审查了全部直接依赖；chrono → jiff、fs2 → std + fs4、
-      hkdf + sha2、rustix 已做完，见 `memory/time-handling.md` 与 CHANGELOG）：
-  - `reqwest` 停在 0.12（最后发布 2025-12）；0.13.4 修了“协议变化时重定向剥离敏感头”，0.13.5
-    修了代理认证。本程序带着 provider 的 API key 发请求，值得升；但 0.13 改了 TLS 特性名、默认
-    crypto provider（aws-lc，许可证要过 deny）、默认证书校验方式，要单独一个任务先核实。
-  - `toml` 1.x、`toml_edit` 0.25、`base64` 0.23（默认开 `simd-unsafe`，升级时考虑关默认特性）、
-    `tokio-tungstenite` 0.30（vendor 的 napcat-link 也固定 0.26；它的 `sha1` 让旧版 `digest`
-    还留在锁文件里）。Dependabot 的 PR 上限 5 个已满（#8–#12），新的更新提不出来；PR 合并 /
-    关闭没有授权，内容在本地重做。
+- [ ] **依赖审查剩下的**（2026-11-28 审查了全部直接依赖；第一轮见 `memory/time-handling.md` 与
+      CHANGELOG；第二轮已升级 `toml` / `toml_edit`、`base64` 和两处 `tokio-tungstenite`）：
+  - `reqwest` 保留 0.12。0.13 的重定向与代理认证修复值得跟进，但 0.13.5 没有只靠 Cargo
+    特性保留现有 TLS 栈的配置；后续升级要先决定是否接受在代码中显式配置，见 [TLS 栈](memory/tls-stack.md)。
   - `dirs` 保留：`std::env::home_dir` 在 Windows 上优先 `USERPROFILE`，`dirs` 用注册的用户目录，
     换掉后同一台机器可能找到另一个 `~/.sbot`，看起来像数据丢了（Codex 2026-11-28 实测）。
   - 留意：`rusqlite` 0.43 与 `uuid` 1.29 的 MSRV 正好是 1.89，下次升级多半要抬 MSRV；

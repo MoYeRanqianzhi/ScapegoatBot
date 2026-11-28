@@ -7,6 +7,7 @@
 - [存储不变量](memory/storage-invariants.md) -- append 串行、(chat, message_id) 去重、索引校验、文件头加密、迁移 v13
 - [压缩的不变量](memory/compaction.md) -- 准备与安装分离、安装前校验快照与分段、后缀原样接回、后台不做安全复核；改压缩前读
 - [时间处理](memory/time-handling.md) -- 时间用 jiff；落盘 `+00:00`、文件名格式、外部时间戳的校验、定时器的夏令时规则；改时间相关代码前读
+- [TLS 栈](memory/tls-stack.md) -- HTTP 和 WebSocket 保持 rustls + ring + 内置 Mozilla 根；升级 reqwest 前读
 - [图片工具 native.media.image.*](memory/image-tools.md) -- 5 个 action、系统字体约束、依赖与模块命名坑
 - [功能范围纠正](memory/feature-scope-correction.md) -- 不要把代码限制升级成需求；禁止内置字体
 - [工具表](memory/tool-surface.md) -- 没有 Memory / Download 工具；API 前缀只是命名空间；本机动作 `native`、宿主机可配置动作适配器、任意渠道尚未实现；新增顶层工具要用户同意
