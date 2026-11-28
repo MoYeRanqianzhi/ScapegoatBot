@@ -40,6 +40,8 @@ CHANGELOG；Codex 写代码与测试、跑检查，并且边做边把决定记�
     特性保留现有 TLS 栈的配置；后续升级要先决定是否接受在代码中显式配置，见 [TLS 栈](memory/tls-stack.md)。
   - `dirs` 保留：`std::env::home_dir` 在 Windows 上优先 `USERPROFILE`，`dirs` 用注册的用户目录，
     换掉后同一台机器可能找到另一个 `~/.sbot`，看起来像数据丢了（Codex 2026-11-28 实测）。
+    `dirs` 6 → 7（Dependabot #8）还没做：先查 7.0 改了什么，`home_dir` 在任一平台上的来源变了
+    就留在 6，理由同上。
   - 留意：`rusqlite` 0.43 与 `uuid` 1.29 的 MSRV 正好是 1.89，下次升级多半要抬 MSRV；
     `ttf-parser` 不再维护（已在 `deny.toml` 忽略，经 ab_glyph，没有替代）。
 - [ ] **命名与可扩展性，A – E 全做**（用户选“按设计稿全做”）。设计、每步的边界与验证方式在
