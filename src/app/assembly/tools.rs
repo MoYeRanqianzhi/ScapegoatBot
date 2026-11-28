@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use tracing::{info, warn};
 
+use crate::adapters::AdapterManager;
 use crate::agent::runner::RuntimeOps;
 use crate::config::{AuthFile, SbotConfig};
 use crate::mcp::{McpManager, McpTool};
@@ -108,7 +109,8 @@ pub(super) async fn assemble_tools(assembly: ToolAssembly<'_>) -> ToolSet {
 
     let approvals = ApprovalQueue::with_db(Arc::clone(db));
     let action_gate = build_action_gate(&assembly, &approvals);
-    let tools = register_api(tools, &assembly, action_gate, downloader);
+    let adapters = Arc::new(AdapterManager::connect(&config.adapters).await);
+    let tools = register_api(tools, &assembly, action_gate, downloader, adapters);
     ToolSet {
         tools,
         server_tools,
@@ -153,20 +155,20 @@ fn build_action_gate(
 
 /// 注册主代理的 `API`，并给工具表挂上子代理用的副本，返回最终的工具表。
 ///
-/// 副本给内置类型与没开 `allow_send` 的自定义子代理：同一个工具名，但只有 `native.*`
-/// （下载、图片）与 `api.*`，`napcat.*` 拒绝，也没有发送范围。
+/// 无 `allow_send` 的副本没有发送范围；它拒绝渠道动作与适配器的外部读写。
 fn register_api(
     mut tools: ToolRegistry,
     assembly: &ToolAssembly<'_>,
     action_gate: Arc<ActionGate>,
     downloader: Option<Arc<Downloader>>,
+    adapters: Arc<AdapterManager>,
 ) -> Arc<ToolRegistry> {
     let config = assembly.config;
     let gateway: Option<Arc<dyn NapcatGateway>> = assembly
         .qq
         .as_ref()
         .map(|client| Arc::clone(client) as Arc<dyn NapcatGateway>);
-    // 两个副本共用的构造参数与下载器；只有发送范围不同（子代理副本为空）。
+    // 两个副本共享下载器与适配器；看到的是同一份发现结果与进程状态。
     let api = |send_scopes: Vec<String>| {
         let tool = ApiTool::new(
             gateway.clone(),
@@ -176,7 +178,8 @@ fn register_api(
             Some(Arc::clone(&assembly.gate)),
             send_scopes,
             Some(Arc::clone(&assembly.messages)),
-        );
+        )
+        .with_adapters(Arc::clone(&adapters));
         match &downloader {
             Some(downloader) => tool.with_downloader(Arc::clone(downloader)),
             None => tool,

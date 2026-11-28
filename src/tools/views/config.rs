@@ -1,7 +1,7 @@
 //! `Views` 的 config 部分。
 //!
 //! 由 `views.rs` 的 `list` / `read` / `write` 路由调用。读到的配置经过
-//! [`redact`] 遮蔽（MCP 服务器的 `env` 值）。
+//! [`redact`] 遮蔽（MCP 服务器和适配器的 `env` 值）。
 
 mod redact;
 
@@ -89,7 +89,7 @@ impl Views {
         Ok(ViewRead::Text(value.to_string()))
     }
 
-    /// `/config.toml`：`sbot.toml` 原文；凭据不在其中，MCP 服务器的 `env` 值已遮蔽。
+    /// `/config.toml`：`sbot.toml` 原文，MCP 和适配器的 `env` 值已遮蔽。
     pub(super) fn read_config_toml(&self) -> Result<ViewRead, VfsError> {
         let path = self
             .context
@@ -260,7 +260,7 @@ fn replace_value(
     Ok(document.to_string())
 }
 
-/// 整段可写的配置节。
+/// 整段可写的配置节。能启动宿主机进程的 MCP 与适配器不进这个白名单。
 fn section_writable(section: &str) -> bool {
     matches!(
         section,

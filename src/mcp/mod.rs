@@ -17,13 +17,14 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 use crate::agent::ToolResult;
 use crate::config::{McpConfig, McpServerConfig};
+use crate::stdio::{StderrTail, StdioPeer, forward_stderr, log_start_failure, read_line_bytes};
 use crate::tools::{Tool, ToolContext};
 
 /// 单个请求的超时。
@@ -34,68 +35,6 @@ const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RESULT_BYTES: usize = 256 * 1024;
 /// 协议版本：与当前 MCP 规范一致。
 const PROTOCOL_VERSION: &str = "2025-06-18";
-/// stderr 一行最多留下的字节数；超出的部分读掉丢弃。
-const MAX_STDERR_LINE_BYTES: usize = 4 * 1024;
-/// 为启动失败的诊断留下的 stderr 行数。
-const STDERR_TAIL_LINES: usize = 20;
-
-/// 一个 MCP 服务器 stderr 的最近几行。
-type StderrTail = Arc<std::sync::Mutex<std::collections::VecDeque<String>>>;
-
-/// 读 MCP 服务器的 stderr 直到它关闭：逐行写进日志（`debug` 级），最近几行留在 `tail`。
-///
-/// stderr 必须一直有人读：管道写满后，服务器会卡在写诊断输出上。所以超长的行截断后接着
-/// 读，不因为它停下。
-async fn forward_stderr(name: String, stderr: impl AsyncRead + Unpin, tail: StderrTail) {
-    let mut reader = BufReader::new(stderr);
-    let mut raw = Vec::new();
-    loop {
-        raw.clear();
-        match read_capped_line(&mut reader, &mut raw, MAX_STDERR_LINE_BYTES).await {
-            Ok(true) => {}
-            Ok(false) | Err(_) => return,
-        }
-        let line = String::from_utf8_lossy(&raw);
-        let line = line.trim_end();
-        if line.is_empty() {
-            continue;
-        }
-        tracing::debug!(server = %name, "MCP stderr: {line}");
-        let mut kept = tail.lock().expect("stderr tail lock");
-        if kept.len() == STDERR_TAIL_LINES {
-            kept.pop_front();
-        }
-        kept.push_back(line.to_owned());
-    }
-}
-
-/// 读一行到 `raw`，最多留 `limit` 字节，超出的读掉丢弃。流已经结束、什么都没读到时返回
-/// `false`。
-async fn read_capped_line<R: tokio::io::AsyncBufRead + Unpin>(
-    reader: &mut R,
-    raw: &mut Vec<u8>,
-    limit: usize,
-) -> std::io::Result<bool> {
-    let mut read_any = false;
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            return Ok(read_any);
-        }
-        read_any = true;
-        let (chunk, done) = match available.iter().position(|byte| *byte == b'\n') {
-            Some(position) => (&available[..=position], true),
-            None => (available, false),
-        };
-        let consumed = chunk.len();
-        let room = limit.saturating_sub(raw.len());
-        raw.extend_from_slice(&chunk[..consumed.min(room)]);
-        reader.consume(consumed);
-        if done {
-            return Ok(true);
-        }
-    }
-}
 
 /// 一个 MCP 工具的描述。
 #[derive(Debug, Clone, PartialEq)]
@@ -136,6 +75,7 @@ impl McpClient {
         let stderr_tail = StderrTail::default();
         let stderr_task = child.stderr.take().map(|stderr| {
             tokio::spawn(forward_stderr(
+                StdioPeer::Mcp,
                 server.name.clone(),
                 stderr,
                 Arc::clone(&stderr_tail),
@@ -158,25 +98,7 @@ impl McpClient {
                 Ok(client)
             }
             Err(error) => {
-                // 握手失败时服务器多半已经退出，原因在它的 stderr 里：等那边读完（还活着的
-                // 服务器最多等半秒），把最后几行按 warn 写进日志。只进日志、不进返回的错误：
-                // 错误会出现在 agent 能读到的 MCP 状态里，而 stderr 的内容不受我们控制。
-                if let Some(task) = stderr_task {
-                    let _ = tokio::time::timeout(Duration::from_millis(500), task).await;
-                }
-                let tail = stderr_tail
-                    .lock()
-                    .expect("stderr tail lock")
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                if !tail.is_empty() {
-                    warn!(
-                        server = %server.name,
-                        "MCP server stderr before it failed:\n{}",
-                        tail.join("\n")
-                    );
-                }
+                log_start_failure(StdioPeer::Mcp, &server.name, stderr_task, &stderr_tail).await;
                 Err(error)
             }
         }
@@ -426,38 +348,13 @@ impl McpClient {
     }
 }
 
-/// 读取一行，超过 `limit` 字节直接报错。
-///
-/// `AsyncBufReadExt::read_line` 会先把整行读进内存，异常服务器可以靠一条
-/// 没有换行的超长输出拖垮进程；这里用 `fill_buf` 分块检查。
+/// MCP 沿用 lossy UTF-8，并接受 EOF 前未换行的最后一行。
 async fn read_line_limited<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
     buffer: &mut String,
     limit: usize,
 ) -> std::io::Result<usize> {
-    let mut raw = Vec::new();
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            break;
-        }
-        let (chunk, done) = match available.iter().position(|byte| *byte == b'\n') {
-            Some(position) => (&available[..=position], true),
-            None => (available, false),
-        };
-        let consumed = chunk.len();
-        if raw.len().saturating_add(consumed) > limit {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "MCP response line exceeds the size limit",
-            ));
-        }
-        raw.extend_from_slice(chunk);
-        reader.consume(consumed);
-        if done {
-            break;
-        }
-    }
+    let raw = read_line_bytes(reader, limit, "MCP response line exceeds the size limit").await?;
     buffer.push_str(&String::from_utf8_lossy(&raw));
     Ok(raw.len())
 }
@@ -626,6 +523,7 @@ fn compress_mcp_image(data: &str, mime: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stdio::{MAX_STDERR_LINE_BYTES, STDERR_TAIL_LINES, read_capped_line};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
 
     #[tokio::test]
@@ -649,7 +547,12 @@ mod tests {
     async fn stderr_is_drained_and_only_its_tail_is_kept() {
         let (reader, mut writer) = duplex(64);
         let tail = StderrTail::default();
-        let task = tokio::spawn(forward_stderr("demo".to_owned(), reader, Arc::clone(&tail)));
+        let task = tokio::spawn(forward_stderr(
+            StdioPeer::Mcp,
+            "demo".to_owned(),
+            reader,
+            Arc::clone(&tail),
+        ));
         let mut text = format!("{}\n\n", "x".repeat(MAX_STDERR_LINE_BYTES * 3));
         for index in 0..STDERR_TAIL_LINES + 5 {
             text.push_str(&format!("line {index}\r\n"));

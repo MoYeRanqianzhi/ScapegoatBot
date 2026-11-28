@@ -1,4 +1,4 @@
-//! `API` 工具的 NapCat 分支：参数收敛、目标保护、hold、作用域、门禁、改写与发送。
+//! `API` 工具的参数检查以及渠道、适配器各自的策略。
 //!
 //! `run_napcat` 按固定顺序调用下面的阶段；顺序就是安全语义，不能重排，
 //! 任何一步的拒绝都发生在 `gateway.call` 之前：
@@ -77,12 +77,16 @@ impl ApiTool {
     ///
     /// NapCat 会读取很多未在注册表里声明的字段（例如 `send_group_notice` 的
     /// `image` 会被当成文件引用读取）；只放行声明过的字段，注册表才是唯一事实来源。
-    pub(super) fn declared_params(spec: &ActionSpec, params: Value) -> Result<Value, String> {
+    pub(super) fn declared_params(
+        action: &str,
+        schema: &Value,
+        params: Value,
+    ) -> Result<Value, String> {
         let Value::Object(map) = params else {
-            return Err(format!("{} params must be a JSON object", spec.action));
+            return Err(format!("{action} params must be a JSON object"));
         };
         // 注册表里的参数 schema 是“字段名 → 类型”的平铺对象。
-        let declared = spec.params.as_object();
+        let declared = schema.as_object();
         let unknown: Vec<&String> = map
             .keys()
             .filter(|key| !declared.is_some_and(|declared| declared.contains_key(*key)))
@@ -90,11 +94,35 @@ impl ApiTool {
         if !unknown.is_empty() {
             let allowed: Vec<&String> = declared.map(|d| d.keys().collect()).unwrap_or_default();
             return Err(format!(
-                "{} does not accept {unknown:?}; allowed params: {allowed:?} (see api.help)",
-                spec.action
+                "{action} does not accept {unknown:?}; allowed params: {allowed:?} (see api.help)"
             ));
         }
         Ok(Value::Object(map))
+    }
+
+    /// 适配器没有 chat，只读取注册表属性与宿主机设置，不走 QQ 的作用域、目标保护或门禁。
+    pub(super) fn check_adapter_policy(
+        &self,
+        spec: &ActionSpec<String>,
+        blocked_in_hold: bool,
+        ctx: &ToolContext,
+    ) -> Result<(), String> {
+        let action = &spec.action;
+        if self.local_only && spec.reach != Reach::Internal {
+            return Err(format!(
+                "This subagent cannot perform adapter action {action:?}: allow_send is required for external actions."
+            ));
+        }
+        if blocked_in_hold && self.gate.as_ref().is_some_and(|gate| gate.hold_active()) {
+            return Err(crate::tools::HOLD_DISABLED.to_owned());
+        }
+        if spec.requires_owner_intent && !ctx.evidence.owner_intent() {
+            return Err(format!(
+                "owner_intent_required: {action} requires verified owner intent in this turn. \
+                 Ask the owner to repeat the request privately or use the control channel."
+            ));
+        }
+        Ok(())
     }
 
     /// 目标为 owner/master 的 admin/destructive 动作恒拒绝。

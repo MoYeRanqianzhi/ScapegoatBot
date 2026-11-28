@@ -20,6 +20,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 // `API` 工具的 action 注册表：名字、参数 schema、分级与作用域（执行在 `tools/api.rs`）。
 pub mod actions;
+// 宿主机配置的动作适配器。
+pub mod adapters;
 // Agent 循环：内/外循环、事件流、steering 与工具执行。
 pub mod agent;
 pub mod app;
@@ -47,6 +49,7 @@ pub(crate) mod prompt;
 pub mod providers;
 // 安全闸：规则层 + Jev 分类器；shadow / enforce 由配置决定。
 pub mod security;
+mod stdio;
 pub mod storage;
 pub(crate) mod transcript;
 // 工具层：注册表、文件/API/子代理/技能/网络/监视器与动态视图。

@@ -6,9 +6,9 @@
 //! `napcat.*`、`native.*`、`agent.*`、`api.*` 是分层命名空间。`executor` 声明谁来执行，
 //! `reach` 区分本机操作、外部读取和对外写入；例如下载从外部读取，但由本进程执行。
 //!
-//! `specs()` 是唯一事实来源：`api.list` / `api.help`、发送范围校验与
-//! owner 保护都从这张表推导。
+//! `specs()` 是内置动作的事实来源：注册表视图、发送范围校验与 owner 保护从这张表推导。
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// action 类别。
@@ -23,6 +23,7 @@ pub enum Category {
     Agent,
     Media,
     Meta,
+    Adapter,
 }
 
 impl Category {
@@ -37,6 +38,7 @@ impl Category {
             Self::Agent => "agent",
             Self::Media => "media",
             Self::Meta => "meta",
+            Self::Adapter => "adapter",
         }
     }
 
@@ -51,6 +53,7 @@ impl Category {
             "agent" => Self::Agent,
             "media" => Self::Media,
             "meta" => Self::Meta,
+            "adapter" => Self::Adapter,
             _ => return None,
         })
     }
@@ -65,7 +68,7 @@ impl Category {
 }
 
 /// 谁来执行这个动作。动作名只是命名空间，策略不从名字推断执行者。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Executor {
     /// 交给一个渠道执行；`wire` 是渠道那一侧的动作名（NapCat 的 OneBot 动作名）。
     Channel {
@@ -74,6 +77,8 @@ pub enum Executor {
     },
     /// 本进程内置的实现。
     Builtin(Builtin),
+    /// 交给宿主机配置的动作进程；`wire` 不带适配器命名空间。
+    Adapter { adapter: String, wire: String },
 }
 
 /// 本进程内置动作的实现分组。
@@ -90,7 +95,8 @@ pub enum Builtin {
 }
 
 /// 这个动作会不会离开本机、让别人看见。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Reach {
     /// 只读写本机或 agent 自己的状态。
     Internal,
@@ -112,27 +118,27 @@ impl Reach {
 }
 
 /// 一个 action 的元数据。
-#[derive(Debug, Clone)]
-pub struct ActionSpec {
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionSpec<Text = &'static str> {
     /// 完整名，例如 `napcat.send_group_msg`。
-    pub action: &'static str,
+    pub action: Text,
     pub category: Category,
     pub executor: Executor,
     pub reach: Reach,
-    pub summary: &'static str,
+    pub summary: Text,
     /// 参数 JSON Schema。
     pub params: Value,
     /// 返回字段说明。
-    pub returns: &'static str,
+    pub returns: Text,
     /// 是否需要 owner intent（发送、请求处理、破坏性操作）。
     pub requires_owner_intent: bool,
     /// 作用域字段（用于 send_scopes 与 chat 解析）。
-    pub scope_field: Option<&'static str>,
+    pub scope_field: Option<Text>,
     /// 目标 QQ 字段（用于 owner/master 保护）；与 scope_field 不同。
-    pub target_field: Option<&'static str>,
-    /// 是否属于 admin/destructive（目标为 owner 时恒拒绝）。
+    pub target_field: Option<Text>,
+    /// 是否属于破坏性动作；只有渠道动作的 QQ 目标参与 owner/master 保护。
     pub destructive: bool,
-    pub examples: Vec<&'static str>,
+    pub examples: Vec<Text>,
 }
 
 impl ActionSpec {
@@ -141,17 +147,20 @@ impl ActionSpec {
         self.action.split_once('.').map(|(ns, _)| ns).unwrap_or("")
     }
 
+    /// `hold` 期间是否可用。
+    pub fn hold_allowed(&self) -> bool {
+        !matches!(self.executor, Executor::Channel { .. })
+    }
+}
+
+impl<Text: AsRef<str>> ActionSpec<Text> {
     /// 是否属于某个命名空间或其下层，例如 `native.media` 包含 `native.media.image.info`。
     pub fn in_namespace(&self, prefix: &str) -> bool {
         let prefix = prefix.trim_end_matches('.');
         self.action
+            .as_ref()
             .strip_prefix(prefix)
             .is_some_and(|rest| rest.starts_with('.'))
-    }
-
-    /// `hold` 期间是否可用。
-    pub fn hold_allowed(&self) -> bool {
-        !matches!(self.executor, Executor::Channel { .. })
     }
 }
 
@@ -818,7 +827,7 @@ fn specs_api(list: &mut Vec<ActionSpec>) {
             "offset": {"type": "number"},
             "limit": {"type": "number"}
         }),
-        returns: "{total, offset, items, next_offset}.",
+        returns: "{total, offset, items, next_offset, adapters}.",
         requires_owner_intent: false,
         scope_field: None,
         target_field: None,
@@ -959,6 +968,9 @@ mod tests {
             };
             assert_eq!(spec.executor, expected_executor, "{name}");
             let expected_reach = match expected_executor {
+                Executor::Adapter { .. } => {
+                    unreachable!("the built-in table contains only built-ins and channels")
+                }
                 Executor::Channel { .. } if spec.category.is_outbound() => Reach::ExternalWrite,
                 Executor::Channel { .. } | Executor::Builtin(Builtin::Download) => {
                     Reach::ExternalRead

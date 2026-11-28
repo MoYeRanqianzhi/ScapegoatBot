@@ -1201,6 +1201,59 @@ mod tests {
         assert!(handle.read().unwrap().config.filter.require_mention);
     }
 
+    #[test]
+    fn adapter_config_writes_are_read_only() {
+        let (views, _dir) = views();
+        let path = views
+            .context
+            .config
+            .as_ref()
+            .unwrap()
+            .read()
+            .unwrap()
+            .path
+            .clone();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let adapter = "[[adapters]]\nname = \"home\"\ncommand = \"python3\"\n";
+        let mut without_adapters: toml_edit::DocumentMut = before.parse().unwrap();
+        without_adapters.remove("adapters");
+        let added = format!("{without_adapters}\n{adapter}");
+        let add = views
+            .write_config(&target("/config.toml"), &added)
+            .unwrap_err();
+        assert!(
+            add.to_string()
+                .contains("config key adapters is read-only for the agent"),
+            "{add}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        // 模拟宿主机新增后，再尝试整节、键和整文件修改；三个入口仍必须拒绝。
+        std::fs::write(&path, &added).unwrap();
+        let edited = added.replace("python3", "other");
+        for (path, text, message) in [
+            (
+                "/config/adapters",
+                "command = \"other\"",
+                "config section \"adapters\" is read-only for the agent",
+            ),
+            (
+                "/config/adapters/command",
+                "\"other\"",
+                "config key adapters.command is read-only for the agent",
+            ),
+            (
+                "/config.toml",
+                &edited,
+                "config key adapters is read-only for the agent",
+            ),
+        ] {
+            let error = views.write_config(&target(path), text).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), added);
+    }
+
     /// 动态视图上的搜索有预算：每个直接子节点下只扫有限个文件（从最新的扫起），匹配的行数
     /// 有总上限，到了预算的子节点在结果里注明。没有预算时一次搜索会扫完整个历史。
     #[tokio::test]

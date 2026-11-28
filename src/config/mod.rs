@@ -118,6 +118,8 @@ pub struct SbotConfig {
     pub tools: ToolsConfig,
     /// MCP（可选，默认关闭）。
     pub mcp: McpConfig,
+    /// 宿主机信任的动作进程；不连接时是空表。
+    pub adapters: Vec<AdapterConfig>,
     /// 记忆。
     pub memory: MemoryConfig,
     /// 技能。
@@ -154,6 +156,7 @@ impl Default for SbotConfig {
             storage: StorageConfig::default(),
             tools: ToolsConfig::default(),
             mcp: McpConfig::default(),
+            adapters: Vec::new(),
             memory: MemoryConfig::default(),
             skills: SkillsConfig::default(),
             style: StyleConfig::default(),
@@ -289,6 +292,7 @@ impl SbotConfig {
         self.style.validate(&mut errors);
         self.swarm.validate(&mut errors);
         self.mcp.validate(&mut errors);
+        validate_adapters(&self.adapters, &mut errors);
         self.security.validate(&mut errors);
         self.budget.validate(&mut errors, &self.compaction);
         self.gate.validate(&mut errors);
@@ -523,6 +527,62 @@ mod tests {
         let table: toml::Table = toml::from_str(text).unwrap();
         let result: Result<SbotConfig, _> = toml::Value::Table(table).try_into();
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn adapter_names_commands_and_override_keys_are_validated() {
+        let text = r#"
+            [[adapters]]
+            name = "home"
+            command = "python3"
+            [adapters.actions.turn_off_lights]
+            reach = "external_write"
+            requires_owner_intent = true
+            destructive = false
+        "#;
+        SbotConfig::parse(text, &[])
+            .unwrap()
+            .validate_shape()
+            .unwrap();
+        let errors = |text: &str| {
+            SbotConfig::parse(text, &[])
+                .unwrap()
+                .validate_shape()
+                .unwrap_err()
+                .0
+        };
+        for name in [
+            "napcat", "native", "agent", "api", "local", "mcp", "", "Home", "0a", "a-b", "a.b",
+            "有",
+        ] {
+            let invalid = text.replace("home", name);
+            assert!(
+                errors(&invalid)
+                    .iter()
+                    .any(|e| e.field == "adapters[0].name"),
+                "{name:?}"
+            );
+        }
+        let overlong = text.replace("home", &"a".repeat(33));
+        assert_eq!(errors(&overlong)[0].field, "adapters[0].name");
+        let duplicate = format!("{text}{text}");
+        assert_eq!(errors(&duplicate)[0].field, "adapters[1].name");
+        let blank_command = text.replace("python3", "  ");
+        assert_eq!(errors(&blank_command)[0].field, "adapters[0].command");
+        let invalid_action = text.replace("turn_off_lights", "TooLong");
+        assert_eq!(
+            errors(&invalid_action)[0].field,
+            "adapters[0].actions.TooLong"
+        );
+        let overlong_action = text.replace("turn_off_lights", &"a".repeat(65));
+        assert_eq!(errors(&overlong_action).len(), 1);
+        let boundary = text
+            .replace("home", &"a".repeat(32))
+            .replace("turn_off_lights", &"b".repeat(64));
+        SbotConfig::parse(&boundary, &[])
+            .unwrap()
+            .validate_shape()
+            .unwrap();
     }
 
     #[test]

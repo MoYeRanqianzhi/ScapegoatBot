@@ -1,29 +1,39 @@
 //! 配置视图里的密钥遮蔽。
 //!
-//! `sbot.toml` 本身不放凭据（凭据在 `auth.json`），唯一的例外是 `[[mcp.servers]]` 的
-//! `env`：外部 MCP 进程常用环境变量传 token。模型读到的配置视图把这些值替换成
-//! [`REDACTED`]；整文件写回时，原样带回的占位符恢复成原值，模型不必也不能知道它们。
+//! 凭据通常放在 `auth.json`；`[[mcp.servers]]` 与 `[[adapters]]` 的 `env` 也可为子进程
+//! 提供 token。配置视图把这些值换成 [`REDACTED`]；整文件写回时，原样带回的占位符恢复
+//! 成原值，模型不必也不能知道它们。
 
 use toml_edit::{DocumentMut, Item, TableLike};
 
 /// 被遮蔽的值在视图里显示成这个占位符。
 pub(super) const REDACTED: &str = "<redacted>";
 
+/// 分别处理两组进程；整文件写回的占位符不能在两组间错配。
+#[derive(Clone, Copy)]
+enum ProcessSection {
+    Mcp,
+    Adapters,
+}
+
+const PROCESS_SECTIONS: [ProcessSection; 2] = [ProcessSection::Mcp, ProcessSection::Adapters];
+
 /// 遮蔽序列化后的有效配置（`/config/**` 视图）。
 pub(super) fn redact_table(table: &mut toml::Table) {
-    // `mcp.servers` 是表数组；没有这一段就没有要遮蔽的东西。
-    let Some(servers) = table
-        .get_mut("mcp")
-        .and_then(|mcp| mcp.get_mut("servers"))
-        .and_then(toml::Value::as_array_mut)
-    else {
-        return;
-    };
-    for server in servers {
-        if let Some(env) = server.get_mut("env").and_then(toml::Value::as_table_mut) {
-            // 只遮蔽值，键名保留：模型可以知道“这个服务器配了 GITHUB_TOKEN”。
-            for (_, value) in env.iter_mut() {
-                *value = toml::Value::String(REDACTED.to_owned());
+    for section in PROCESS_SECTIONS {
+        let processes = match section {
+            ProcessSection::Mcp => table.get_mut("mcp").and_then(|mcp| mcp.get_mut("servers")),
+            ProcessSection::Adapters => table.get_mut("adapters"),
+        };
+        let Some(processes) = processes.and_then(toml::Value::as_array_mut) else {
+            continue;
+        };
+        for process in processes {
+            if let Some(env) = process.get_mut("env").and_then(toml::Value::as_table_mut) {
+                // 只遮蔽值；模型可以知道进程配了哪些变量，但不能读取其中的 token。
+                for (_, value) in env.iter_mut() {
+                    *value = toml::Value::String(REDACTED.to_owned());
+                }
             }
         }
     }
@@ -34,9 +44,11 @@ pub(super) fn redact_table(table: &mut toml::Table) {
 /// 原文解析失败时返回错误而不是原文：解析不了就无法确认里面没有密钥。
 pub(super) fn redact_document(text: &str) -> Result<String, toml_edit::TomlError> {
     let mut document: DocumentMut = text.parse()?;
-    for env in env_tables_mut(&mut document) {
-        for (_, item) in env.iter_mut() {
-            *item = toml_edit::value(REDACTED);
+    for section in PROCESS_SECTIONS {
+        for env in env_tables_mut(&mut document, section) {
+            for (_, item) in env.iter_mut() {
+                *item = toml_edit::value(REDACTED);
+            }
         }
     }
     Ok(document.to_string())
@@ -44,51 +56,50 @@ pub(super) fn redact_document(text: &str) -> Result<String, toml_edit::TomlError
 
 /// 整文件写回前：新文档里仍是 [`REDACTED`] 的 env 值换回旧文档的原值。
 ///
-/// 两边按服务器出现顺序与键名对应；模型改动了服务器顺序或键名时不会恢复，
-/// 随后的只读键检查会因为 `mcp` 变化而拒绝整次写入。
+/// 两边按分节、进程出现顺序与键名对应；随后的只读键检查会拒绝两组配置的任何实质变动。
 pub(super) fn restore_redacted(new: &mut DocumentMut, old: &DocumentMut) {
     // 取旧文档的 env 表要可变借用，复制一份，避免改到调用方的旧文档。
     let mut old = old.clone();
-    let old_envs = env_tables_mut(&mut old);
-    for (new_env, old_env) in env_tables_mut(new).into_iter().zip(old_envs) {
-        for (key, item) in new_env.iter_mut() {
-            if item.as_str() == Some(REDACTED)
-                && let Some(original) = old_env.get(key.get())
-            {
-                *item = original.clone();
+    for section in PROCESS_SECTIONS {
+        let old_envs = env_tables_mut(&mut old, section);
+        for (new_env, old_env) in env_tables_mut(new, section).into_iter().zip(old_envs) {
+            for (key, item) in new_env.iter_mut() {
+                if item.as_str() == Some(REDACTED)
+                    && let Some(original) = old_env.get(key.get())
+                {
+                    *item = original.clone();
+                }
             }
         }
     }
 }
 
-/// 文档里每个 MCP 服务器的 `env` 表，按出现顺序。
-///
-/// 兼容两种写法：`[[mcp.servers]]` 表数组，以及 `servers = [{ ... }]` 内联数组。
-fn env_tables_mut(document: &mut DocumentMut) -> Vec<&mut dyn TableLike> {
-    let Some(servers) = document
-        .get_mut("mcp")
-        .and_then(|mcp| mcp.get_mut("servers"))
-    else {
-        return Vec::new();
+/// 同一节的 `env` 表按出现顺序；表数组与内联数组都可以装进程配置。
+fn env_tables_mut(document: &mut DocumentMut, section: ProcessSection) -> Vec<&mut dyn TableLike> {
+    let processes = match section {
+        ProcessSection::Mcp => document
+            .get_mut("mcp")
+            .and_then(|mcp| mcp.get_mut("servers")),
+        ProcessSection::Adapters => document.get_mut("adapters"),
     };
-    let servers: Vec<&mut dyn TableLike> = match servers {
-        Item::ArrayOfTables(array) => array
+    let processes: Vec<&mut dyn TableLike> = match processes {
+        Some(Item::ArrayOfTables(array)) => array
             .iter_mut()
-            .map(|server| server as &mut dyn TableLike)
+            .map(|process| process as &mut dyn TableLike)
             .collect(),
-        Item::Value(toml_edit::Value::Array(array)) => array
+        Some(Item::Value(toml_edit::Value::Array(array))) => array
             .iter_mut()
-            .filter_map(|server| {
-                server
+            .filter_map(|process| {
+                process
                     .as_inline_table_mut()
-                    .map(|server| server as &mut dyn TableLike)
+                    .map(|process| process as &mut dyn TableLike)
             })
             .collect(),
         _ => Vec::new(),
     };
-    servers
+    processes
         .into_iter()
-        .filter_map(|server| server.get_mut("env").and_then(Item::as_table_like_mut))
+        .filter_map(|process| process.get_mut("env").and_then(Item::as_table_like_mut))
         .collect()
 }
 
@@ -132,6 +143,38 @@ mod tests {
         let restored: toml::Value = toml::from_str(&new.to_string()).unwrap();
         let original: toml::Value = toml::from_str(TEXT).unwrap();
         assert_eq!(restored, original);
+    }
+
+    #[test]
+    fn adapter_env_is_redacted_and_restored_separately_from_mcp() {
+        // 同名的环境变量在两种进程间不能串用；删掉一组也不能把占位符换成另一组的值。
+        let text = format!(
+            "{TEXT}\n[[adapters]]\nname = \"home\"\ncommand = \"python3\"\nenv = {{ GITHUB_TOKEN = \"adapter-secret\" }}\n"
+        );
+        for input in [
+            text.as_str(),
+            "adapters = [{ name = \"home\", command = \"python3\", env = { GITHUB_TOKEN = \"adapter-secret\" } }]\n",
+        ] {
+            let redacted = redact_document(input).unwrap();
+            assert!(!redacted.contains("adapter-secret"), "{redacted}");
+            let mut table: toml::Table = toml::from_str(input).unwrap();
+            redact_table(&mut table);
+            assert_eq!(
+                table["adapters"][0]["env"]["GITHUB_TOKEN"].as_str(),
+                Some(REDACTED)
+            );
+            let mut new = redacted.parse().unwrap();
+            restore_redacted(&mut new, &input.parse().unwrap());
+            assert_eq!(
+                toml::from_str::<toml::Value>(&new.to_string()).unwrap(),
+                toml::from_str::<toml::Value>(input).unwrap()
+            );
+        }
+        let old: DocumentMut = text.parse().unwrap();
+        let mut adapter_only: DocumentMut = "[[adapters]]\nname = \"home\"\ncommand = \"python3\"\nenv = { GITHUB_TOKEN = \"<redacted>\" }\n".parse().unwrap();
+        restore_redacted(&mut adapter_only, &old);
+        assert!(adapter_only.to_string().contains("adapter-secret"));
+        assert!(!adapter_only.to_string().contains("s3cret"));
     }
 
     #[test]

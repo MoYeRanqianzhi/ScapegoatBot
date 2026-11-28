@@ -2,26 +2,29 @@
 //!
 //! 设计依据：设计 §5.2 / §5.6 / §5.10。
 //!
-//! 四个命名空间：
+//! 内置动作的命名空间：
 //! - `napcat.*`：经 NapCat 网关转发的 OneBot 动作（QQ 操作）；
 //! - `native.*`：进程内置的图片处理（VFS 与本机字体）与从网络下载文件到 VFS；
 //! - `agent.*`：主代理对自身状态的操作（status / resume / quarantine / compact / clear_context）；
 //! - `api.*`：对注册表本身的查询（list / help）。
 //!
+//! 宿主机配置的适配器提供额外的 `<适配器名>.<动作>`；它们不具备 chat 或渠道身份。
+//!
 //! 名字只用于标识命名空间；执行与安全策略读取 `executor` / `reach`，不从名字推断。
 //!
 //! 安全边界：
 //! - `hold` 期间所有渠道动作都返回 `Disabled during hold`，包括拉黑、禁言、踢人；
-//!   内置动作不受此门禁限制。
+//!   内置动作与未设 `blocked_in_hold` 的适配器不受此门禁限制。
 //! - 目标为 `owner_qq` / `master_qq` 的 admin/destructive action 在任何模式下都拒绝。
 //! - 渠道动作对 chat 的外部读取与写入分别受 `[agent].receive_scopes` 与 `send_scopes` 限制。
 //! - NapCat 只会收到 `base64://` 形式的文件内容（`outbound` 子模块），
 //!   宿主机路径与内网 URL 永远不会交给它。
-//! - 子代理不能操作主代理的状态；没有发送权限的子代理还会拒绝所有渠道动作。
+//! - 子代理不能操作主代理的状态；无发送权限的副本还拒绝渠道动作与适配器的外部读写。
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::ExecutionMode;
@@ -33,7 +36,8 @@ use crate::tools::net::NetPolicy;
 use crate::transcript::ToolResult;
 
 use super::{Tool, ToolContext, arg_str, object_schema};
-use crate::actions::{ActionSpec, Builtin, Category, Executor, qq_number, specs};
+use crate::actions::{ActionSpec, Builtin, Category, Executor, Reach, qq_number, specs};
+use crate::adapters::AdapterManager;
 
 mod download;
 mod image_ops;
@@ -84,7 +88,7 @@ pub struct ApiTool {
     messages: Option<Arc<MessageStore>>,
     /// 发送账本 id 的进程内序号。
     counter: std::sync::atomic::AtomicU64,
-    /// 给没有发送权限的子代理的副本：即使是只读的渠道动作也拒绝。
+    /// 给没有发送权限的子代理的副本：拒绝渠道动作和会离开本机的适配器动作。
     local_only: bool,
     /// `[gate]`：渠道动作的门禁；`None` 只用于测试。
     action_gate: Option<Arc<crate::security::action_gate::ActionGate>>,
@@ -96,6 +100,8 @@ pub struct ApiTool {
     media_net: NetPolicy,
     /// `native.net.download` 的客户端与策略（`[tools.download]`）；`None` 时该动作报不可用。
     downloader: Option<Arc<Downloader>>,
+    /// 同一组进程与发现结果供主代理和子代理共用。
+    adapters: Arc<AdapterManager>,
 }
 
 impl ApiTool {
@@ -124,6 +130,7 @@ impl ApiTool {
             event_hooks: Vec::new(),
             media_net: outbound::media_net_policy(),
             downloader: None,
+            adapters: Arc::default(),
         }
     }
 
@@ -171,7 +178,13 @@ impl ApiTool {
         self
     }
 
-    /// 禁止所有渠道动作的副本，给没有发送权限的子代理使用。
+    /// 接入宿主机启动的动作适配器。
+    pub fn with_adapters(mut self, adapters: Arc<AdapterManager>) -> Self {
+        self.adapters = adapters;
+        self
+    }
+
+    /// 不允许渠道动作或适配器外部读写的副本，给没有发送权限的子代理使用。
     pub(crate) fn local_only(mut self) -> Self {
         self.local_only = true;
         self
@@ -305,37 +318,71 @@ impl Tool for ApiTool {
         };
         let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
 
-        // 两个元查询直接返回，保留各自对查询参数的处理，不走普通动作的参数检查。
-        if action == "api.list" {
-            return self.api_list(&params);
+        // 元查询保留各自对查询参数的处理，不走普通动作的参数检查。
+        if let Some(spec) = Self::spec(action) {
+            return self.run_builtin(spec, params, ctx).await;
         }
-        if action == "api.help" {
-            return self.api_help(&params);
+        if let Some(result) = self
+            .adapters
+            .call(action, params, |spec, blocked_in_hold, params| {
+                let params = Self::declared_params(&spec.action, &spec.params, params)?;
+                self.check_adapter_policy(spec, blocked_in_hold, ctx)?;
+                Ok(params)
+            })
+            .await
+        {
+            return match result {
+                Ok(value) => ToolResult::ok(value.to_string()),
+                Err(error) => ToolResult::error(error),
+            };
         }
+        unknown_action(action)
+    }
+}
 
-        let Some(spec) = Self::spec(action) else {
-            // 只为已经注册的新名字给迁移提示；旧名字仍然不能执行。
-            if let Some(rest) = action.strip_prefix("local.")
-                && let Some(renamed) = Self::spec(&format!("native.{rest}"))
-            {
-                let new = renamed.action;
-                return ToolResult::error(format!(
-                    "unknown_action: {action:?} was renamed to {new:?}. Call {new:?} instead."
-                ));
-            }
-            let candidates = suggestions(action);
-            return ToolResult::error(format!(
-                "unknown_action: {action:?} is not registered.{}",
-                if candidates.is_empty() {
-                    " Try api.list.".to_owned()
-                } else {
-                    format!(" Did you mean: {}?", candidates.join(", "))
-                }
-            ));
-        };
+/// 分页前只借用两张表的必要字段；不会为选择一页动作复制整张表的参数 schema。
+#[derive(Serialize)]
+struct ListEntry<'a> {
+    action: &'a str,
+    category: &'static str,
+    reach: Reach,
+    summary: &'a str,
+    hold_allowed: bool,
+    requires_owner_intent: bool,
+    destructive: bool,
+}
 
-        // 参数只能是注册表声明过的字段（所有命名空间）：拼错或多写的字段报错，不会被悄悄忽略。
-        let params = match Self::declared_params(spec, params) {
+impl<'a> ListEntry<'a> {
+    fn for_namespace<Text: AsRef<str>>(
+        spec: &'a ActionSpec<Text>,
+        hold_allowed: bool,
+        namespace: Option<&str>,
+    ) -> Option<Self> {
+        if namespace.is_some_and(|ns| !spec.in_namespace(ns)) {
+            return None;
+        }
+        Some(Self {
+            action: spec.action.as_ref(),
+            category: spec.category.as_str(),
+            reach: spec.reach,
+            summary: spec.summary.as_ref(),
+            hold_allowed,
+            requires_owner_intent: spec.requires_owner_intent,
+            destructive: spec.destructive,
+        })
+    }
+}
+
+impl ApiTool {
+    async fn run_builtin(&self, spec: &ActionSpec, params: Value, ctx: &ToolContext) -> ToolResult {
+        if spec.executor == Executor::Builtin(Builtin::Meta) {
+            return match spec.action {
+                "api.list" => self.api_list(&params).await,
+                "api.help" => self.api_help(&params).await,
+                other => ToolResult::error(format!("{other} is not implemented by this runtime")),
+            };
+        }
+        let params = match Self::declared_params(spec.action, &spec.params, params) {
             Ok(params) => params,
             Err(error) => return ToolResult::error(error),
         };
@@ -348,28 +395,24 @@ impl Tool for ApiTool {
             Executor::Builtin(Builtin::AgentState) => self.run_agent(spec, &params).await,
             Executor::Builtin(Builtin::Image) => self.run_image(spec, &params, ctx).await,
             Executor::Builtin(Builtin::Download) => self.run_download(&params, ctx).await,
-            Executor::Builtin(Builtin::Meta) => match spec.action {
-                "api.list" => self.api_list(&params),
-                "api.help" => self.api_help(&params),
-                other => ToolResult::error(format!("{other} is not implemented by this runtime")),
-            },
-            Executor::Channel { .. } if self.local_only => ToolResult::error(
-                "This subagent cannot perform QQ operations: only native.* and api.* are \
-                 available to it.",
-            ),
+            Executor::Channel { .. } if self.local_only => {
+                ToolResult::error("This subagent cannot perform QQ operations.")
+            }
             // napcat 的策略链顺序集中在本模块的 `policy` 子模块里。
             Executor::Channel { wire, .. } => self.run_napcat(spec, wire, params, ctx).await,
+            Executor::Builtin(Builtin::Meta) | Executor::Adapter { .. } => {
+                unreachable!("only non-meta built-ins and channels are dispatched here")
+            }
         }
     }
-}
 
-impl ApiTool {
-    fn api_list(&self, params: &Value) -> ToolResult {
+    async fn api_list(&self, params: &Value) -> ToolResult {
         let namespace = params.get("namespace").and_then(Value::as_str);
         let category = params
             .get("category")
             .and_then(Value::as_str)
-            .and_then(Category::parse);
+            .and_then(Category::parse)
+            .map(Category::as_str);
         let query = params
             .get("query")
             .and_then(Value::as_str)
@@ -381,76 +424,75 @@ impl ApiTool {
             .unwrap_or(20)
             .clamp(1, 100) as usize;
 
-        let mut matching: Vec<&ActionSpec> = specs()
+        let adapters = self.adapters.snapshots().await;
+        let builtins = specs()
             .iter()
-            // `namespace` 按层级前缀匹配：`native`、`native.media`、`native.media.image` 都可以。
-            .filter(|spec| namespace.is_none_or(|ns| spec.in_namespace(ns)))
-            .filter(|spec| category.is_none_or(|kind| spec.category == kind))
-            .filter(|spec| {
+            .filter_map(|spec| ListEntry::for_namespace(spec, spec.hold_allowed(), namespace));
+        let custom = adapters.iter().flat_map(|adapter| {
+            adapter
+                .actions
+                .iter()
+                .flat_map(|actions| actions.values())
+                .filter_map(|action| {
+                    ListEntry::for_namespace(&action.spec, !adapter.blocked_in_hold, namespace)
+                })
+        });
+        let mut matching: Vec<_> = builtins
+            .chain(custom)
+            .filter(|entry| category.is_none_or(|kind| entry.category == kind))
+            .filter(|entry| {
                 query.as_ref().is_none_or(|query| {
-                    spec.action.to_ascii_lowercase().contains(query)
-                        || spec.summary.to_ascii_lowercase().contains(query)
+                    entry.action.to_ascii_lowercase().contains(query)
+                        || entry.summary.to_ascii_lowercase().contains(query)
                 })
             })
             .collect();
-        matching.sort_by_key(|spec| spec.action);
+        matching.sort_by_key(|entry| entry.action);
 
         let total = matching.len();
-        let page: Vec<Value> = matching
-            .into_iter()
-            .skip(offset)
-            .take(limit)
-            .map(|spec| {
-                json!({
-                    "action": spec.action,
-                    "category": spec.category.as_str(),
-                    "reach": spec.reach.as_str(),
-                    "summary": spec.summary,
-                    "hold_allowed": spec.hold_allowed(),
-                    // 两个门禁属性放在列表里：挑动作时就能看出哪些要主人的意图、哪些是
-                    // 破坏性的，不必逐个 `api.help`。
-                    "requires_owner_intent": spec.requires_owner_intent,
-                    "destructive": spec.destructive,
-                })
+        let page: Vec<_> = matching.into_iter().skip(offset).take(limit).collect();
+        let next_offset = offset + page.len();
+        let status: Vec<_> = adapters
+            .iter()
+            .map(|adapter| match &adapter.error {
+                Some(error) => json!({"name": adapter.name, "state": "failed", "error": error}),
+                None => json!({"name": adapter.name, "state": "ready"}),
             })
             .collect();
-        let next_offset = offset + page.len();
         ToolResult::ok(
             serde_json::to_string_pretty(&json!({
                 "total": total,
                 "offset": offset,
                 "items": page,
                 "next_offset": if next_offset < total { Some(next_offset) } else { None },
+                "adapters": status,
             }))
             .unwrap_or_default(),
         )
     }
 
-    fn api_help(&self, params: &Value) -> ToolResult {
-        let Some(action) = params.get("action").and_then(Value::as_str) else {
+    async fn api_help(&self, params: &Value) -> ToolResult {
+        let Some(name) = params.get("action").and_then(Value::as_str) else {
             return ToolResult::error("api.help requires \"action\".");
         };
-        let Some(spec) = Self::spec(action) else {
-            return ToolResult::error(format!("unknown_action: {action:?}"));
-        };
-        ToolResult::ok(
-            serde_json::to_string_pretty(&json!({
-                "action": spec.action,
-                "category": spec.category.as_str(),
-                "reach": spec.reach.as_str(),
-                "summary": spec.summary,
-                "params": spec.params,
-                "returns": spec.returns,
-                "requires_owner_intent": spec.requires_owner_intent,
-                // 破坏性动作的目标（`target_field` 指的那个 QQ）是主人或通知账号时恒拒绝。
-                "destructive": spec.destructive,
-                "target_field": spec.target_field,
-                "scope_field": spec.scope_field,
-                "hold": if spec.hold_allowed() { "available" } else { crate::tools::HOLD_DISABLED },
-                "examples": spec.examples,
-            }))
-            .unwrap_or_default(),
-        )
+        if let Some(spec) = Self::spec(name) {
+            return help_for(spec, spec.hold_allowed());
+        }
+        if let Some((adapter, wire)) = name.split_once('.')
+            && let Some(adapter) = self.adapters.snapshot(adapter).await
+        {
+            if let Some(action) = adapter
+                .actions
+                .as_ref()
+                .and_then(|actions| actions.get(wire))
+            {
+                return help_for(&action.spec, !adapter.blocked_in_hold);
+            }
+            if let Some(error) = adapter.error {
+                return ToolResult::error(error);
+            }
+        }
+        ToolResult::error(format!("unknown_action: {name:?}"))
     }
 
     async fn run_agent(&self, spec: &ActionSpec, params: &Value) -> ToolResult {
@@ -474,19 +516,56 @@ impl ApiTool {
     }
 }
 
-/// 未知 action 的候选。
-fn suggestions(action: &str) -> Vec<String> {
+/// 适配器与内置动作使用同一帮助格式；无 chat 的动作没有作用域或目标字段。
+fn help_for<Text: Serialize>(spec: &ActionSpec<Text>, hold_allowed: bool) -> ToolResult {
+    ToolResult::ok(
+        serde_json::to_string_pretty(&json!({
+            "action": spec.action,
+            "category": spec.category.as_str(),
+            "reach": spec.reach.as_str(),
+            "summary": spec.summary,
+            "params": spec.params,
+            "returns": spec.returns,
+            "requires_owner_intent": spec.requires_owner_intent,
+            "destructive": spec.destructive,
+            "target_field": spec.target_field,
+            "scope_field": spec.scope_field,
+            "hold": if hold_allowed { "available" } else { crate::tools::HOLD_DISABLED },
+            "examples": spec.examples,
+        }))
+        .unwrap_or_default(),
+    )
+}
+
+fn unknown_action(action: &str) -> ToolResult {
+    // 只为已经注册的新名字给迁移提示；旧名字仍然不能执行。
+    if let Some(rest) = action.strip_prefix("local.")
+        && let Some(renamed) = ApiTool::spec(&format!("native.{rest}"))
+    {
+        let new = renamed.action;
+        return ToolResult::error(format!(
+            "unknown_action: {action:?} was renamed to {new:?}. Call {new:?} instead."
+        ));
+    }
     let needle = action
         .rsplit('.')
         .next()
         .unwrap_or(action)
         .to_ascii_lowercase();
-    specs()
+    let candidates: Vec<_> = specs()
         .iter()
-        .filter(|spec| spec.action.to_ascii_lowercase().contains(&needle))
+        .map(|spec| spec.action)
+        .filter(|name| name.to_ascii_lowercase().contains(&needle))
         .take(5)
-        .map(|spec| spec.action.to_owned())
-        .collect()
+        .collect();
+    ToolResult::error(format!(
+        "unknown_action: {action:?} is not registered.{}",
+        if candidates.is_empty() {
+            " Try api.list.".to_owned()
+        } else {
+            format!(" Did you mean: {}?", candidates.join(", "))
+        }
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -633,6 +712,46 @@ mod tests {
             )
             .unwrap(),
         )
+    }
+
+    #[test]
+    fn adapter_policy_uses_reach_and_the_adapters_hold_setting() {
+        let (gate, _dir) = temp_gate(GuardMode::Enforce);
+        let api = tool(None, Some(Arc::clone(&gate))).local_only();
+        let ctx = ToolContext::new(media_vfs(), None)
+            .with_subagent("sa-test")
+            .with_evidence(crate::transcript::TurnEvidence::owner("test"));
+        let mut spec = ActionSpec {
+            action: "home.echo".to_owned(),
+            category: Category::Adapter,
+            executor: Executor::Adapter {
+                adapter: "home".to_owned(),
+                wire: "echo".to_owned(),
+            },
+            reach: Reach::Internal,
+            summary: "Echo".to_owned(),
+            params: json!({}),
+            returns: String::new(),
+            target_field: None,
+            scope_field: None,
+            requires_owner_intent: true,
+            destructive: true,
+            examples: Vec::new(),
+        };
+        gate.force_hold("test hold");
+        assert!(api.check_adapter_policy(&spec, false, &ctx).is_ok());
+        assert_eq!(
+            api.check_adapter_policy(&spec, true, &ctx).unwrap_err(),
+            crate::tools::HOLD_DISABLED
+        );
+        for reach in [Reach::ExternalRead, Reach::ExternalWrite] {
+            spec.reach = reach;
+            let error = api.check_adapter_policy(&spec, false, &ctx).unwrap_err();
+            assert!(
+                error.contains("home.echo") && error.contains("allow_send"),
+                "{error}"
+            );
+        }
     }
 
     /// 造一张带渐变、能看出编码差异的小图。

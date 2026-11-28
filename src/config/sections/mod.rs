@@ -4,6 +4,7 @@
 //! `config/mod.rs`。拆开只是为了让人一次只看一个域（agent / queue / storage
 //! / security / monitor / hooks …），字段路径与错误信息仍然是集中的。
 
+mod adapters;
 mod agent;
 mod budget;
 mod compaction;
@@ -23,6 +24,9 @@ mod style;
 mod swarm;
 mod tools;
 
+pub(crate) use adapters::valid_adapter_action_name;
+pub(in crate::config) use adapters::validate_adapters;
+pub use adapters::{AdapterActionOverride, AdapterConfig};
 pub use agent::{AgentConfig, AgentMode, RetryMode};
 pub use budget::BudgetConfig;
 pub use compaction::CompactionConfig;
