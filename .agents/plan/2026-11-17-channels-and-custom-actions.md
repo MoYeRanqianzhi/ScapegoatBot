@@ -539,3 +539,11 @@ A – D 各自都能独立发版、独立验证。E 值得单独再写一份设�
   触发时间（盲测 3 的部署者在宿主机上没法确认定时器已经装上，只能等它触发）；二是 provider 自己报出
   error 类停止原因（Anthropic 的 `aborted`、Responses 的 `status = failed`）时 `--wait` 只有兜底的
   `the turn ended with an error (see the daemon log)`，日志里也只有 `stop=Error`。下一步是 E1。
+- 2026-11-29 负责人：E1 开工前定的三处，细化第 4a 节。一、`Sender` 的 `qq: Option<u64>` 不在 E1 改，
+  挪到 E2 和按渠道的身份一起做：发送者的 id 属于“谁是主人”那一层，E1 只动会话标识，纯重构的范围
+  更小。二、`ChatId::parse` 认两种写法（没有 `/` 的是 QQ），但外部输入（`sbot chat --scope`、VFS 的
+  `/inbox/<会话>`、工具参数、IPC、hook 文件）只接受已知的渠道，E1 里只有 `qq`，别的报
+  `unknown channel "<名字>"`；存储里读回的行不受这个限制（那是 sbot 自己写的）。这样 E3 加渠道时
+  只需要扩充“已知渠道”，不必再改解析。三、做法是先钉住再重构：第一个提交在旧代码上用字面量钉住 QQ
+  会话标识的每一种对外形式（文本、serde、文件路径、索引列、VFS 路径与 `/inbox` 的排序），第二个提交
+  重构时这些测试的期望值一个字都不改。
