@@ -32,9 +32,11 @@ SBOT__AGENT__MAX_STEPS=32
 环境变量够不到表数组里的项（`[[monitor]]`、`[[mcp.servers]]`、`[[adapters]]`、`[[hooks.events]]`）：键名里没有
 写“第几项”的办法。普通的嵌套表可以（`SBOT__SECURITY__GUARD__MODE`）。
 
-旧版本第一次启动写出的 `sbot.toml` 里有 `monitor = []`、`adapters = []`（以及 `[mcp]` 下的
-`servers = []`、`[hooks]` 下的 `events = []`）这样的空列表。要在文件里加 `[[monitor]]` 之类的
-块，先删掉对应的那一行，否则 TOML 报 `duplicate key`，守护进程起不来。
+第一次启动写出的 `sbot.toml` 就是带注释的样例（`sbot docs sbot-deploy sbot.example.toml`），
+在它末尾加 `[[monitor]]`、`[[adapters]]` 之类的块即可。0.2.0-alpha.45 及以前的版本写出的是
+另一种文件，里面有 `monitor = []`、`adapters = []`（以及 `[mcp]` 下的 `servers = []`、`[hooks]`
+下的 `events = []`）这样的空列表；在那种文件里加块之前，先删掉对应的那一行，否则 TOML 报
+`duplicate key`，守护进程起不来。
 
 `models_file` / `auth_file` 可以在 `sbot.toml` 里改成绝对路径或相对配置文件目录的路径。
 
@@ -258,6 +260,9 @@ when = "event.type == 'message' and event.mentions_self"
 deliver = { to = "main", as = "event", batch_window_ms = 200 }
 lifecycle = { idle_only = false, max_events = 1000 }
 ```
+
+第一次启动生成的 `sbot.toml` 末尾已经有这一段，只是 `enabled = false`：要用它，改那里的
+`enabled`，不要再加一段同名的（monitor 重名是配置错误）。自己加的 monitor 起别的名字。
 
 `source` 四选一：`qq` / `timer` / `stream` / `internal`。`qq` 源要接着 QQ（`[napcat].enabled = true`，默认）。
 

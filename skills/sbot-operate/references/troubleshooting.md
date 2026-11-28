@@ -9,9 +9,9 @@ sbot doctor          # 只读检查配置、凭据、密钥、数据库与索引
 
 `doctor` 不修数据；它报 `ERROR` 的地方按提示修。它不启动 MCP 服务器与适配器，也不连 NapCat。
 
-日志写到 stderr，默认级别 `info`；要看下面标着“debug”的行，用环境变量 `RUST_LOG=debug`
-启动。由服务管理器托管时日志在它那里（`journalctl -u sbot`）；用 `sbot restart` 拉起的进程
-没有日志（输出接到空设备）。
+日志写到 stderr，默认级别 `info`；stderr 是终端时带颜色，接到文件或管道时不带。要看下面标着
+“debug”的行，用环境变量 `RUST_LOG=debug` 启动。由服务管理器托管时日志在它那里
+（`journalctl -u sbot`）；用 `sbot restart` 拉起的进程没有日志（输出接到空设备）。
 
 ## 守护进程起不来
 
@@ -190,7 +190,7 @@ sbot resume          # 删除 ESTOP
 | `not_ready` | agent 还没建起来（在等 NapCat，或主模型不可用） |
 | `ai_stopped` | 有人执行过 `sbot ai stop`；先 `sbot ai start` |
 | `bad_request`：`--scope needs [napcat].enabled = true` | 这个实例不接 QQ，`--scope` 指的 QQ 会话不存在；去掉 `--scope` |
-| `turn failed: <原因>`（`sbot chat --wait` 的 stderr，退出码 1） | 回合里的模型调用失败了：原因是 provider 的报错（`HTTP 401` / `403` 先查 key，其次是地址、网络、限流）；守护进程日志里对应 `agent error …` 与 `control turn finished stop=Error` |
+| `turn failed: <原因>`（`sbot chat --wait` 的 stderr，退出码 1） | 回合以错误结束。多半是模型调用失败，原因是 provider 的报错（`HTTP 401` / `403` 先查 key，其次是地址、网络、限流），守护进程日志里对应 `agent error …` 与 `control turn finished stop=Error`；也可能是到了上限：`step limit N reached`、`turn token budget exhausted (…)`、`turn wall-clock budget exhausted (…)`（见“回合卡住 / 很慢”） |
 | `turn_failed` | `sbot chat --wait` 等的回合根本没能开始，后面跟着原因；守护进程日志里同时有 `control turn failed` |
 | `the daemon did not wait for the turn; it is probably older than this sbot, restart it. …` | 升级了二进制但守护进程还是旧版本，它不认识 `--wait`：输入已经接受，回合在后台照常跑；重启守护进程后再用 `--wait` |
 | `protocol_version` | `sbot` 命令与守护进程不是同一个版本：升级了二进制但没重启守护进程 |

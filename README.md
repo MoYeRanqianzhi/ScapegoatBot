@@ -54,9 +54,10 @@ cargo build --release
 ./target/release/sbot start
 ```
 
-首次启动会创建 `~/.sbot/sbot.toml`、`~/.sbot/key`、`~/.sbot/data/data.db`，并写入
-VFS 种子（`/AGENTS.md`、`/MEMORY.md`、`/USER.md`、`/memory/*`、`/agents`、
-`/skills`、`/trash`、`/tmp`）。NapCat 或模型不可用时守护进程照常启动，只是不能收发。
+首次启动会创建 `~/.sbot/sbot.toml`（带注释的样例，值全是默认值）、`~/.sbot/key`、
+`~/.sbot/data/data.db`，并写入 VFS 种子（`/AGENTS.md`、`/MEMORY.md`、`/USER.md`、
+`/memory/*`、`/agents`、`/skills`、`/trash`、`/tmp`）。NapCat 或模型不可用时守护进程照常
+启动，只是不能收发。
 
 用 `SBOT_HOME` 指定其他根目录（测试与多实例隔离）：
 

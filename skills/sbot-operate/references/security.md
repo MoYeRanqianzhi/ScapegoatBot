@@ -286,7 +286,9 @@ action 只接受注册表声明过的参数（`api.help` 可查），未声明�
 - `~/.sbot/key`（主密钥，权限 0600）与 `auth.json`（明文 API key / token）是两份秘密；
   `sbot backup` **两份都包含**，备份目录按机密文件保管（Unix 下权限 0700）。
 - 日志写出前遮蔽 `access_token=…` 与 `Bearer …`（NapCat 连接地址会带 token）；`auth.json`
-  解析失败只报错误类别与行列，不引用原文。
+  解析失败只报错误类别与行列，不引用原文。provider 拒绝请求（HTTP 错误）时，返回的正文里如果
+  原样带回了这次请求用的 API key（8 个字符以上），在变成错误之前就换成 `<redacted>`，所以日志的
+  `agent error …` 和 `sbot chat --wait` 的 `turn failed: …` 里都没有它。
 - 控制通道：Windows 命名管道的安全描述符只允许创建者、SYSTEM 与 Administrators 组，不给
   Everyone / 普通用户；Unix 套接字放在只有当前用户能进入的目录（`$XDG_RUNTIME_DIR` 或
   `<SBOT_HOME>/run`），不放共享的临时目录。

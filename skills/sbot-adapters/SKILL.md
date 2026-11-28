@@ -127,8 +127,9 @@ Windows 上用 `python`。Git Bash 里上面的命令照用；PowerShell 里把�
 ### 3. 配置
 
 在 `sbot.toml` 的末尾加一段。`[[adapters]]` 是顶层的表数组，它下面直到下一个 `[…]` 标题的键
-都归它；夹在别的节中间，会把那一节剩下的键吸过来。文件里如果有一行 `adapters = []`（旧版本
-第一次启动写出的配置会有），先删掉它，否则会报 `duplicate key`。每个适配器一段 `[[adapters]]`：
+都归它；夹在别的节中间，会把那一节剩下的键吸过来。文件里如果有一行 `adapters = []`
+（0.2.0-alpha.45 及以前的版本第一次启动写出的配置会有），先删掉它，否则会报 `duplicate key`。
+每个适配器一段 `[[adapters]]`：
 
 ```toml
 [[adapters]]

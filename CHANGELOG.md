@@ -55,9 +55,10 @@
   `restart_pending` 还是 `failed`（后两个带原因）；读状态不会等待或重启适配器。适配器启动或
   重启成功时日志写 `adapter ready`。
 - `sbot chat --wait`：等这个控制回合跑完，把模型最后的回答打印在终端上（stdout 上只有回答
-  本身）；回答被截断或回合提前结束时 stderr 另有一行 `turn ended early: <原因>`；模型调用失败时
-  stderr 上是 `turn failed: <provider 的报错>`、退出码 1。不加 `--wait` 时行为不变。以前控制通道的回答在宿主机上看不到，
-  只能等 agent 在 QQ 上发消息或者翻日志。
+  本身）；回答被截断或回合提前结束时 stderr 另有一行 `turn ended early: <原因>`；回合以错误
+  结束时（模型调用失败，或到了步数、token、时长上限）stderr 上是 `turn failed: <原因>`、退出码 1。
+  不加 `--wait` 时行为不变。以前控制通道的回答在宿主机上看不到，只能等 agent 在 QQ 上发消息或者
+  翻日志。
 - 压缩摘要提前在后台准备：上下文到压缩阈值的 80%（`[compaction].precompact_percent`，0 关闭）
   后，回合一结束就在后台请求摘要，下一个回合开头直接装上，准备期间新到的消息原样接在后面。
   以前要等到超过阈值才在回合开头当场摘要，这一次回合要多等一个模型请求。后台还没算完就到了
@@ -76,6 +77,12 @@
 
 ### 修复
 
+- 第一次启动写出的 `sbot.toml` 换成带注释的样例（与 `sbot docs sbot-deploy sbot.example.toml`
+  相同，值都是默认值）。以前写的是把默认值序列化出来的文件，里面有 `monitor = []`、
+  `adapters = []` 这样的空列表，照文档在末尾加 `[[monitor]]` / `[[adapters]]` 会报
+  `duplicate key`，守护进程起不来。已经存在的 `sbot.toml` 不会被改：在旧文件里加块之前，先删掉
+  对应的空列表行。
+- 日志的 stderr 不是终端时（交给服务管理器、重定向进文件）不再带 ANSI 颜色码。
 - 运行着 MCP 服务器（或适配器）时，`sbot stop` 之后守护进程在 Windows 上不再卡住不退出。以前
   日志已经写了 `sbot stopped`，进程却一直挂着：子进程没有被结束，而 Windows 上读它管道的线程
   会挡住进程退出。现在停止时先主动结束这些子进程（所有平台都是），每个最多等 2 秒。
@@ -103,6 +110,13 @@
   解密）；`rustix` 1.1.4 → 1.1.6（RUSTSEC-2026-0486，只用于测试）。
 - 依赖升级：`getrandom` 0.4.2 → 0.4.3。新版本不再依赖 WASI preview 3 的那一串包，锁文件里
   少了 16 个包；它们只在 WASI 目标上编译，发布的各平台本来就没有编进去。
+- 依赖升级：`toml` 0.8 → 1（连带 `toml_edit` 0.22 → 0.25）。`sbot.toml` 可以用 TOML 1.1 的
+  写法（内联表跨行、末尾逗号）；语法错误的报错文字有变化，例如表头少了 `]` 以前报
+  `invalid table header`，现在报 `unclosed table, expected ']'`。agent 经 `/config` 改配置时照旧
+  保留注释与排版。`base64` 0.22 → 0.23（关掉了默认的 `simd-unsafe`）、`tokio-tungstenite`
+  0.26 → 0.30（vendored 的 napcat-link 一起），锁文件里旧版的 `digest` 与重复的一套 `rand`
+  没了。TLS 不变：仍是 rustls + ring + 编进二进制的 Mozilla 根证书。`reqwest` 留在 0.12：0.13
+  只靠特性做不到这套 TLS（默认换成 aws-lc 与系统证书校验）。
 
 ## [0.2.0-alpha.45] - 2026-11-17
 

@@ -82,11 +82,13 @@ sbot 不修改 NapCat 的配置。
 sbot start
 ```
 
-`start` 是前台进程，`Ctrl-C` 停止。第一次启动会建好 `~/.sbot/`：写一份默认的 `sbot.toml`
-（已经有就不动）、生成主密钥 `key`（Unix 上权限 0600）、建数据库并跑迁移、往 agent 的虚拟文件系统
-里写入初始文件。然后它会一直等 NapCat（`[napcat].enabled = false` 时不等，直接建 agent）。
+`start` 是前台进程，`Ctrl-C` 停止。第一次启动会建好 `~/.sbot/`：写一份 `sbot.toml`（已经有就
+不动；内容就是带注释的样例 `sbot docs sbot-deploy sbot.example.toml`，值全是默认值）、生成
+主密钥 `key`（Unix 上权限 0600）、建数据库并跑迁移、往 agent 的虚拟文件系统里写入初始文件。
+然后它会一直等 NapCat（`[napcat].enabled = false` 时不等，直接建 agent）。
 
-另开一个终端，写两份文件。`~/.sbot/sbot.toml` 最小可用的内容：
+另开一个终端，写两份文件。`~/.sbot/sbot.toml` 可以在生成的那份上改（每个键都有说明），也可以
+整个换成最小可用的内容：
 
 ```toml
 version = 1
@@ -150,7 +152,8 @@ sbot chat --wait "Reply with exactly: live-ok"
 
 ## 不接 QQ 的实例
 
-`sbot.toml` 里写：
+`sbot.toml` 的 `[napcat]` 节里写（生成的文件里那一节已经有 `enabled = true`，改它的值；
+再加一个 `[napcat]` 标题会报重复的表）：
 
 ```toml
 [napcat]
@@ -185,8 +188,9 @@ enabled = false
 
 ## 5. 交给服务管理器，并且要配自动重启
 
-sbot 不自带后台运行或服务安装：`start` 就是一个前台进程，日志写到 stderr。长期运行要交给
-systemd、launchd、Windows 服务包装器之类的服务管理器，而且**必须配自动重启**。
+sbot 不自带后台运行或服务安装：`start` 就是一个前台进程，日志写到 stderr（stderr 不是终端时
+不带颜色码，重定向进文件也能直接读）。长期运行要交给 systemd、launchd、Windows 服务包装器
+之类的服务管理器，而且**必须配自动重启**。
 
 原因：程序内部出错（panic）时，sbot 的做法是整个进程立刻退出，而不是带着一个坏掉的后台
 任务继续跑。它无人值守，没有人会注意到“进程还在但已经不干活了”；退出再被拉起来反而是
@@ -281,7 +285,8 @@ sbot docs --export <你的 skills 目录>  # 文档跟着二进制走：导出�
 SBOT_HOME=/srv/sbot-b sbot start      # 第一次启动生成 /srv/sbot-b/sbot.toml
 ```
 
-然后在 `/srv/sbot-b/sbot.toml` 里加：
+然后把 `/srv/sbot-b/sbot.toml` 里 `[ipc]` 节的 `name` 改掉（那一节已经在文件里，改值，不要
+再加一个 `[ipc]` 标题）：
 
 ```toml
 [ipc]
