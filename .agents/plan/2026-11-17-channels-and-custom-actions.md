@@ -303,3 +303,22 @@ A – D 各自都能独立发版、独立验证。E 值得单独再写一份设�
   不清除待重启原因；启动或发现返回错误才结束自动重试。已下发的请求仍不重放，新描述仍在锁内用于授权。
   Windows 真进程集成测试 5 通过；全量 `test --locked --all-targets` 退出 0，654 通过、0 失败、2 个在线测试忽略。
   格式、Clippy 和长度检查通过（长度只报原 `build_agent`）。工具表与安全闸记忆对照代码无过时内容。
+- 2026-11-29 Codex：从干净的 `main`（`099a2fd`）建 `codex/adapter-status`。`src/app/assembly/tools.rs:112`
+  已为主代理和子代理的 API 建共享进程表；状态沿 `ToolSet` → `AgentRuntime` 取同一 `Arc`，不再启一组进程。
+  `src/app/mod.rs:474` 已在同一次阶段读锁中取得运行态，非运行态可沿用 `Option` 输出 `null`。宿主机状态不能用
+  会等锁或重启的动作快照；只尝试取锁并确认子进程是否已退出。仓库没有现成的 `status_payload` 形状测试，
+  用真进程直接核对适配器部分；沿用请求记录及应答标记，在确认调用已入管道后读取 busy，不猜调用耗时。
+  先保留 `qq` 给步骤 E 的 NapCat 渠道，避免以后使已发布的配置失效。
+- 2026-11-29 Codex：仅改测试（生产代码仍为 `099a2fd`）时，配置定向测试对 `qq` 取到 `Ok(())` 而失败，
+  列表重启用例在启动与重启后的 `adapter ready` 数量实测 `(0, 0)`（预期 `(1, 2)`）。两条命令均退出 101，
+  见 `task-09-red-config.log`、`task-09-red-log.log`。
+- 2026-11-29 Codex：旧状态没有查询适配器的方法；为运行四个新状态断言，仅临时接入返回 `null` 的签名，模拟
+  旧 JSON 缺少该字段。`test --locked --test adapters -- --nocapture` 退出 101，3 通过、5 失败
+  （`task-09-red-status.log`）；四个状态均因取不到对应项而失败，busy 用例中的调用放行后照常返回，
+  另一处是预期的日志断言失败。临时签名的空实现不提交。
+- 2026-11-29 Codex：`77cb86e` 交付宿主机健康检查。`src/app/mod.rs:510` 的 `agent.adapters` 在 agent 未运行时
+  为 `null`，运行时为启用项的有序数组。`src/adapters/mod.rs:83` 用 `try_lock`，占用即报 `busy`；已退出报
+  `restart_pending`，保留原退出原因但不发出 `describe`。终止失败带原错误，就绪项带动作数。启动和成功重启
+  均以 `info` 记录 `adapter ready`（`adapter`、`actions`），保留描述改变的日志。配置现在拒绝 `qq`。
+  Windows 定向测试 8 通过，含收到调用后暂停应答时的忙态；全量 657 通过、0 失败、2 个在线测试忽略，
+  格式、Clippy、长度检查通过（只报原 `build_agent`）。`skills/` 的字段表与日志校验交给负责人。

@@ -38,6 +38,7 @@ metadata:
 
 - 宿主机在 `sbot.toml` 配置 `[[adapters]]` 来提供 `<适配器名>.<动作>`；它们通过 stdio JSON 行
   发现，和内置表一起进入 `api.list`、`api.help` 和普通调用。当前只提供动作，不提供入站事件或渠道。
+- 宿主机用 `sbot status` 的 `agent.adapters` 查看健康；读取不等待、启动或重启适配器（`src/adapters/mod.rs:83`）。
 - `[[adapters]]` 和 MCP 同信任级别：配置可启动宿主机进程，**agent 不能通过 `/config` 或
   `/config.toml` 新增或修改**，两个读视图均遮蔽 `env` 的值。让 agent 自己定义这种动作会给它
   打开命令执行和绕开 WebFetch 网络策略的路径。动作属性和 hold 的边界见 [[security-gate-semantics]]。
