@@ -3,13 +3,13 @@
 - [设计决定](memory/design-decisions.md) -- 无人值守（hold 必须自主解除）、AGENTS.md 可写、单会话、命名分层等用户拍板的取舍，改架构前先读
 - [提示词风格](memory/prompt-style.md) -- 参考 Claude Code 的哲学感写法与比喻；常用 API 写进 system prompt；声明必须与代码一致
 - [版本与发布](memory/release-workflow.md) -- 每批升版本号打 tag；push 与 GitHub release 已授权，部署 hw1 没有；发版步骤
-- [安全闸语义](memory/security-gate-semantics.md) -- shadow/enforce、fail-closed、llm 后端装入、hold 只拦 napcat.*、resume 复核
+- [安全闸语义](memory/security-gate-semantics.md) -- shadow/enforce、fail-closed、llm 后端装入、hold 范围、适配器的 owner intent 与子代理限制、resume 复核
 - [存储不变量](memory/storage-invariants.md) -- append 串行、(chat, message_id) 去重、索引校验、文件头加密、迁移 v13
 - [压缩的不变量](memory/compaction.md) -- 准备与安装分离、安装前校验快照与分段、后缀原样接回、后台不做安全复核；改压缩前读
 - [时间处理](memory/time-handling.md) -- 时间用 jiff；落盘 `+00:00`、文件名格式、外部时间戳的校验、定时器的夏令时规则；改时间相关代码前读
 - [图片工具 native.media.image.*](memory/image-tools.md) -- 5 个 action、系统字体约束、依赖与模块命名坑
 - [功能范围纠正](memory/feature-scope-correction.md) -- 不要把代码限制升级成需求；禁止内置字体
-- [工具表](memory/tool-surface.md) -- 没有 Memory / Download 工具；API 前缀只是命名空间，本机动作已用 `native`，要能接任意渠道与自定义 action（已确认，在做）；新增顶层工具要用户同意
+- [工具表](memory/tool-surface.md) -- 没有 Memory / Download 工具；API 前缀只是命名空间；本机动作 `native`、宿主机可配置动作适配器、任意渠道尚未实现；新增顶层工具要用户同意
 - [文档归属](memory/docs-layout.md) -- 开发文档就是 .agents 记忆；使用文档是 `skills/` 下的 skill，内嵌进二进制（`sbot docs`）；skill 的读者是替用户部署 / 开发的 agent，新功能没有 skill 不算做完
 - [维护约定](memory/maintenance-rules.md) -- 迁移只追加、样例配置与内嵌文档的登记、语言、限制写在哪里；动 schema / 存储 / 工具 / 文档前读
 - [提示词结构](memory/prompt-structure.md) -- system 三层、注入归属、新文本放哪里、守着它的测试
