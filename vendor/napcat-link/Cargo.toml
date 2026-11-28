@@ -103,7 +103,7 @@ features = ["derive"]
 version = "1"
 
 [dependencies.sha2]
-version = "0.10"
+version = "0.11"
 
 [dependencies.thiserror]
 version = "2"

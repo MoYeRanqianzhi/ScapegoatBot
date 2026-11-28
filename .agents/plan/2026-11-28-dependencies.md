@@ -92,3 +92,18 @@
 - 2026-11-28 Codex：第二部分 Windows 全目标测试 635 通过、0 失败、2 忽略；两个新测试分别验证
   同一文件锁的冲突/PID 提示与释放，以及查到磁盘空间不足时拒绝写入。格式和 Clippy 通过，函数长度
   检查仍只列原有 `build_agent`。`src/paths.rs` 与基线无差异，`dirs` 清单及锁定版本不变。
+- 2026-11-28 Codex：第二部分提交于 `1856e98`。第三部分同时更新主包的 hkdf / sha2 和 vendored
+  `napcat-link` 的 sha2（该清单没有 hkdf）。包装器 `cargo update -p rustix` 退出 0，锁定
+  HKDF 0.13.0 / SHA-2 0.11.2 / rustix 1.1.6。`Hkdf<H>` 别名仍以摘要类型为参数，
+  因此 `Hkdf<Sha256>` 及 `new` / `expand` 调用不必改，也不更改 salt、info 或测试向量。
+- 2026-11-28 Codex：第三部分锁定的两组依赖为 `digest` 0.10.7 / 0.11.3、`crypto-common`
+  0.1.7 / 0.2.2、`block-buffer` 0.10.4 / 0.12.1。`cargo tree --locked --offline -i digest@0.10.7`
+  显示旧族仅由 `tokio-tungstenite 0.26.2 → tungstenite 0.26.2 → sha1 0.10.7` 保留；不升 WebSocket 依赖。
+- 2026-11-28 Codex：`storage::crypto::tests::data_sealed_by_an_older_build_still_opens` 单测通过，
+  解开旧密文且拒绝错误的 AAD；`src/storage/crypto.rs` 无差异，没有编译错误或需要修改的测试向量。
+  Linux 目标反向依赖树确认 fs4 和 tempfile 都指向 rustix 1.1.6；这是依赖解析检查，不是 Linux 实测。
+  最终锁文件的 313 个 registry 包清单中，只有 `option-ext 0.2.0` 声明 MPL-2.0，许可证注释不变。
+- 2026-11-28 Codex：第三部分 Windows `cargo fmt --all -- --check`、锁定的全目标 Clippy、
+  全目标测试和函数长度检查均退出 0。各目标通过数 616、0、6、0、7、4、2、0，合计 635 通过、
+  0 失败、2 忽略。未升级其他已有包，`chrono` 全词、`fs2` / `winapi` 锁文件检查均无匹配；
+  按修订 2 不跑离线 `cargo-deny`，Linux/macOS 运行与 `deny` 留给 CI。
