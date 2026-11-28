@@ -1,4 +1,4 @@
-//! `[gate]`：每次 `napcat.*` 调用的门禁。
+//! `[gate]`：每次渠道动作调用的门禁。
 //!
 //! 设计依据：设计 §5.6。
 //!
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::actions::ActionSpec;
+use crate::actions::{ActionSpec, Executor, Reach};
 use crate::config::{GateConfig, GateMode};
 use crate::providers::{Provider, SystemBlock, complete_text, truncate_chars};
 use crate::storage::Database;
@@ -736,7 +736,7 @@ impl ActionGate {
         params: &Value,
         evidence: &TurnEvidence,
     ) -> ActionDecision {
-        if spec.namespace() != "napcat" {
+        if !matches!(spec.executor, Executor::Channel { .. }) {
             return ActionDecision::Allow;
         }
         // `[budget].chat_sends_per_hour` 是预算，不是审查：任何门禁模式下都生效
@@ -758,7 +758,7 @@ impl ActionGate {
         }
 
         // 会产生对外影响的动作才需要主人确认；查询直接放行（仍受速率限制）。
-        let mutation = spec.category.is_outbound();
+        let mutation = spec.reach == Reach::ExternalWrite;
 
         if self.mode == GateMode::Approve && mutation {
             if self.approvals.consume(spec.action, params) {

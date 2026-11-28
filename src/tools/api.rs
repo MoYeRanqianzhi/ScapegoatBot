@@ -3,22 +3,21 @@
 //! 设计依据：设计 §5.2 / §5.6 / §5.10。
 //!
 //! 四个命名空间：
-//! - `napcat.*`：转发 OneBot action（全部 QQ 操作），策略链见 `policy` 子模块；
-//! - `local.*`：只读写 VFS 的本地工具，不访问 QQ：`local.media.image.*`（`image_ops`
-//!   子模块）与 `local.net.download`（`download` 子模块）；
-//! - `agent.*`：主代理对自己的操作（status / resume / quarantine / compact /
-//!   clear_context），不产生对外影响；
+//! - `napcat.*`：经 NapCat 网关转发的 OneBot 动作（QQ 操作）；
+//! - `local.*`：进程内置的图片处理（VFS 与本机字体）与从网络下载文件到 VFS；
+//! - `agent.*`：主代理对自身状态的操作（status / resume / quarantine / compact / clear_context）；
 //! - `api.*`：对注册表本身的查询（list / help）。
 //!
+//! 名字只用于标识命名空间；执行与安全策略读取 `executor` / `reach`，不从名字推断。
+//!
 //! 安全边界：
-//! - `hold` 期间 **所有** `napcat.*` 返回 `Disabled during hold`，包括拉黑、禁言、
-//!   踢人；`local.*`、`agent.*` 与 `api.*` 照常可用。
+//! - `hold` 期间所有渠道动作都返回 `Disabled during hold`，包括拉黑、禁言、踢人；
+//!   内置动作不受此门禁限制。
 //! - 目标为 `owner_qq` / `master_qq` 的 admin/destructive action 在任何模式下都拒绝。
-//! - 对外动作受 `[agent].send_scopes` 限制（fail-closed）。
+//! - 渠道动作对 chat 的外部读取与写入分别受 `[agent].receive_scopes` 与 `send_scopes` 限制。
 //! - NapCat 只会收到 `base64://` 形式的文件内容（`outbound` 子模块），
 //!   宿主机路径与内网 URL 永远不会交给它。
-//! - 子代理：`agent.*` 一律拒绝（上下文与 hold 属于主代理）；没有发送权限的子代理拿到的是
-//!   `local_only` 副本，`napcat.*` 也拒绝。
+//! - 子代理不能操作主代理的状态；没有发送权限的子代理还会拒绝所有渠道动作。
 
 use std::sync::Arc;
 
@@ -34,7 +33,7 @@ use crate::tools::net::NetPolicy;
 use crate::transcript::ToolResult;
 
 use super::{Tool, ToolContext, arg_str, object_schema};
-use crate::actions::{ActionSpec, Category, qq_number, specs};
+use crate::actions::{ActionSpec, Builtin, Category, Executor, qq_number, specs};
 
 mod download;
 mod image_ops;
@@ -79,15 +78,15 @@ pub struct ApiTool {
     /// `master_qq` 私聊里回复确认码：通知账号就是本账号时不能。
     account_qq: u64,
     gate: Option<Arc<Gate>>,
-    /// 允许产生对外影响的 chat 列表；空表示拒绝一切对外动作。
+    /// 允许渠道动作产生对外影响的 chat 列表；空列表拒绝所有针对 chat 的写入。
     send_scopes: Vec<String>,
     /// 发送成功后写入 `sender = self`；没有存储时只返回结果。
     messages: Option<Arc<MessageStore>>,
     /// 发送账本 id 的进程内序号。
     counter: std::sync::atomic::AtomicU64,
-    /// 给没有发送权限的子代理的副本：只允许 `local.*` 与 `api.*`，`napcat.*` 拒绝。
+    /// 给没有发送权限的子代理的副本：即使是只读的渠道动作也拒绝。
     local_only: bool,
-    /// `[gate]`：每次 napcat.* 调用的门禁；`None` 只用于测试。
+    /// `[gate]`：渠道动作的门禁；`None` 只用于测试。
     action_gate: Option<Arc<crate::security::action_gate::ActionGate>>,
     /// 允许读取的 chat；`None` = 不限制（测试/旧路径），`["*"]` = 全部。
     receive_scopes: Option<Vec<String>>,
@@ -172,7 +171,7 @@ impl ApiTool {
         self
     }
 
-    /// 给没有发送权限的子代理的副本：`local.*` 与 `api.*` 照常，`napcat.*` 拒绝。
+    /// 禁止所有渠道动作的副本，给没有发送权限的子代理使用。
     pub(crate) fn local_only(mut self) -> Self {
         self.local_only = true;
         self
@@ -305,7 +304,7 @@ impl Tool for ApiTool {
         };
         let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
 
-        // `api.*` 是元查询，直接返回，不进入 action 分派。
+        // 两个元查询直接返回，保留各自对查询参数的处理，不走普通动作的参数检查。
         if action == "api.list" {
             return self.api_list(&params);
         }
@@ -330,22 +329,26 @@ impl Tool for ApiTool {
             Ok(params) => params,
             Err(error) => return ToolResult::error(error),
         };
-        match spec.namespace() {
+        match spec.executor {
             // 上下文、压缩与 hold 属于主代理：任何子代理都不能替它清空、压缩或解除。
-            "agent" if ctx.subagent.is_some() => ToolResult::error(
+            Executor::Builtin(Builtin::AgentState) if ctx.subagent.is_some() => ToolResult::error(
                 "agent.* acts on the main agent's context and hold; subagents cannot call it. \
                  Report what you found in your result instead.",
             ),
-            "agent" => self.run_agent(spec, &params).await,
-            // 由本进程自己执行的动作（图片处理、下载）；按第二段再分。
-            "local" => self.run_local(spec, &params, ctx).await,
-            "napcat" if self.local_only => ToolResult::error(
+            Executor::Builtin(Builtin::AgentState) => self.run_agent(spec, &params).await,
+            Executor::Builtin(Builtin::Image) => self.run_image(spec, &params, ctx).await,
+            Executor::Builtin(Builtin::Download) => self.run_download(&params, ctx).await,
+            Executor::Builtin(Builtin::Meta) => match spec.action {
+                "api.list" => self.api_list(&params),
+                "api.help" => self.api_help(&params),
+                other => ToolResult::error(format!("{other} is not implemented by this runtime")),
+            },
+            Executor::Channel { .. } if self.local_only => ToolResult::error(
                 "This subagent cannot perform QQ operations: only local.* and api.* are \
                  available to it.",
             ),
             // napcat 的策略链顺序集中在本模块的 `policy` 子模块里。
-            "napcat" => self.run_napcat(spec, params, ctx).await,
-            _ => ToolResult::error(format!("Unsupported namespace in {}", spec.action)),
+            Executor::Channel { wire, .. } => self.run_napcat(spec, wire, params, ctx).await,
         }
     }
 }
@@ -391,6 +394,7 @@ impl ApiTool {
                 json!({
                     "action": spec.action,
                     "category": spec.category.as_str(),
+                    "reach": spec.reach.as_str(),
                     "summary": spec.summary,
                     "hold_allowed": spec.hold_allowed(),
                     // 两个门禁属性放在列表里：挑动作时就能看出哪些要主人的意图、哪些是
@@ -423,6 +427,7 @@ impl ApiTool {
             serde_json::to_string_pretty(&json!({
                 "action": spec.action,
                 "category": spec.category.as_str(),
+                "reach": spec.reach.as_str(),
                 "summary": spec.summary,
                 "params": spec.params,
                 "returns": spec.returns,
@@ -436,20 +441,6 @@ impl ApiTool {
             }))
             .unwrap_or_default(),
         )
-    }
-
-    /// `local.*` 按第二段分派：`local.media.*` 是图片处理，`local.net.*` 是下载。
-    async fn run_local(&self, spec: &ActionSpec, params: &Value, ctx: &ToolContext) -> ToolResult {
-        if spec.in_namespace("local.media") {
-            self.run_image(spec, params, ctx).await
-        } else if spec.in_namespace("local.net") {
-            self.run_download(params, ctx).await
-        } else {
-            ToolResult::error(format!(
-                "{} is not implemented by this runtime",
-                spec.action
-            ))
-        }
     }
 
     async fn run_agent(&self, spec: &ActionSpec, params: &Value) -> ToolResult {
@@ -718,6 +709,34 @@ mod tests {
         assert!(!result.is_error);
         let value: Value = serde_json::from_str(&result.content).unwrap();
         assert_eq!(value["params"]["text"]["type"], "string");
+    }
+
+    /// 两个元查询都要区分渠道读写与进程内置的下载；是否接触外部不由命名空间决定。
+    #[tokio::test]
+    async fn api_list_and_help_report_reach() {
+        let tool = tool(None, None);
+        for (action, reach) in [
+            ("napcat.send_group_msg", "external_write"),
+            ("napcat.get_group_list", "external_read"),
+            ("agent.status", "internal"),
+            ("local.net.download", "external_read"),
+        ] {
+            let help = call(&tool, "api.help", json!({"action": action})).await;
+            assert!(!help.is_error, "{}", help.content);
+            let value: Value = serde_json::from_str(&help.content).unwrap();
+            assert_eq!(value["reach"], reach, "api.help: {action}");
+
+            let listing = call(&tool, "api.list", json!({"query": action})).await;
+            assert!(!listing.is_error, "{}", listing.content);
+            let value: Value = serde_json::from_str(&listing.content).unwrap();
+            let item = value["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["action"] == action)
+                .unwrap();
+            assert_eq!(item["reach"], reach, "api.list: {action}");
+        }
     }
 
     /// 门禁属性对 agent 可见：列表与单条说明都给出“要主人意图”与“破坏性”，并且与

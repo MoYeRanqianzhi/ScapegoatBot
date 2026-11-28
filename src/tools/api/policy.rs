@@ -23,11 +23,13 @@ use tracing::warn;
 
 use super::outbound;
 use super::*;
+use crate::actions::Reach;
 
 impl ApiTool {
     pub(super) async fn run_napcat(
         &self,
         spec: &ActionSpec,
+        napcat_action: &str,
         params: Value,
         ctx: &ToolContext,
     ) -> ToolResult {
@@ -46,9 +48,6 @@ impl ApiTool {
         }
         let Some(gateway) = &self.gateway else {
             return ToolResult::error("NapCat is not connected.");
-        };
-        let Some(napcat_action) = spec.action.strip_prefix("napcat.") else {
-            return ToolResult::error("invalid action name");
         };
         // 5. owner intent。
         if let Err(error) = self.check_owner_intent(spec, &params, ctx) {
@@ -124,7 +123,7 @@ impl ApiTool {
     /// `get_msg` 只有 message_id：能反查到 chat 就按范围校验，查不到则在
     /// 限制读取时保守拒绝。
     fn check_receive_scope(&self, spec: &ActionSpec, params: &Value) -> Result<(), String> {
-        if spec.category == Category::Query
+        if spec.reach == Reach::ExternalRead
             && let Some(chat) = Self::query_chat(params)
             && !self.receive_allows(chat)
         {
@@ -198,7 +197,7 @@ impl ApiTool {
     /// 召回、表情回应、设精华这类只有 `message_id` 的动作，按归档反查消息所属的
     /// chat 再判断；归档里查不到的 id 拒绝——否则任何 id 都能拿来召回。
     fn check_send_scope(&self, spec: &ActionSpec, params: &Value) -> Result<(), String> {
-        if !spec.category.is_outbound() {
+        if spec.reach != Reach::ExternalWrite {
             return Ok(());
         }
         if spec.scope_field.is_none()

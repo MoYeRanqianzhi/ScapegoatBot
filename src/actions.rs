@@ -1,11 +1,10 @@
 //! `API` 工具的 action 注册表。
 //!
-//! 这里只有数据：action 名、参数 schema、分级、作用域与示例。执行逻辑在
+//! 这里只有数据：action 名、参数 schema、执行者、影响范围、门禁属性与示例。执行逻辑在
 //! `tools/api.rs`；拆开是为了让 action 表与门禁/发送逻辑各自可读。
 //!
-//! 命名是分层的，第一段说明效果落在哪里：`napcat.*`（QQ）、`local.*`（只碰 VFS 的本地
-//! 工具：`local.media.image.*`、`local.net.download`）、`agent.*`（对自己）、`api.*`
-//! （查注册表）。
+//! `napcat.*`、`local.*`、`agent.*`、`api.*` 是分层命名空间。`executor` 声明谁来执行，
+//! `reach` 区分本机操作、外部读取和对外写入；例如下载从外部读取，但由本进程执行。
 //!
 //! `specs()` 是唯一事实来源：`api.list` / `api.help`、发送范围校验与
 //! owner 保护都从这张表推导。
@@ -65,12 +64,61 @@ impl Category {
     }
 }
 
+/// 谁来执行这个动作。动作名只是命名空间，策略不从名字推断执行者。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Executor {
+    /// 交给一个渠道执行；`wire` 是渠道那一侧的动作名（NapCat 的 OneBot 动作名）。
+    Channel {
+        channel: &'static str,
+        wire: &'static str,
+    },
+    /// 本进程内置的实现。
+    Builtin(Builtin),
+}
+
+/// 本进程内置动作的实现分组。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Builtin {
+    /// `api.list` / `api.help`：对注册表本身的查询。
+    Meta,
+    /// 主代理对自己上下文与 hold 的操作；任何子代理都不能调用。
+    AgentState,
+    /// 图片处理（读写 VFS 与本机字体）。
+    Image,
+    /// 下载外部 URL 到 VFS。
+    Download,
+}
+
+/// 这个动作会不会离开本机、让别人看见。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// 只读写本机或 agent 自己的状态。
+    Internal,
+    /// 从外部读取（查询 QQ、下载）。
+    ExternalRead,
+    /// 对外产生后果（发消息、群管理、上传、改资料）。
+    ExternalWrite,
+}
+
+impl Reach {
+    /// 动作影响范围的 JSON 字段值。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Internal => "internal",
+            Self::ExternalRead => "external_read",
+            Self::ExternalWrite => "external_write",
+        }
+    }
+}
+
 /// 一个 action 的元数据。
 #[derive(Debug, Clone)]
 pub struct ActionSpec {
     /// 完整名，例如 `napcat.send_group_msg`。
     pub action: &'static str,
     pub category: Category,
+    pub executor: Executor,
+    pub reach: Reach,
     pub summary: &'static str,
     /// 参数 JSON Schema。
     pub params: Value,
@@ -88,7 +136,7 @@ pub struct ActionSpec {
 }
 
 impl ActionSpec {
-    /// 顶层命名空间（第一段）：`napcat`、`local`、`agent`、`api`。
+    /// 顶层命名空间（第一段）；只用于按名查询，不代表执行者或影响范围。
     pub fn namespace(&self) -> &'static str {
         self.action.split_once('.').map(|(ns, _)| ns).unwrap_or("")
     }
@@ -103,7 +151,17 @@ impl ActionSpec {
 
     /// `hold` 期间是否可用。
     pub fn hold_allowed(&self) -> bool {
-        self.namespace() != "napcat"
+        !matches!(self.executor, Executor::Channel { .. })
+    }
+}
+
+/// NapCat 表内的完整名由渠道命名空间和 OneBot 动作名拼成；只在构建表时拆开一次。
+fn napcat_executor(action: &'static str) -> Executor {
+    Executor::Channel {
+        channel: "napcat",
+        wire: action
+            .strip_prefix("napcat.")
+            .expect("NapCat registry entries must start with napcat."),
     }
 }
 
@@ -117,6 +175,8 @@ fn send_spec(
     ActionSpec {
         action,
         category: Category::Message,
+        executor: napcat_executor(action),
+        reach: Reach::ExternalWrite,
         summary,
         params,
         returns: "OneBot response; `data.message_id` for sends.",
@@ -190,9 +250,12 @@ fn specs_napcat_message(list: &mut Vec<ActionSpec>) {
         &[r#"{"message_type":"group","group_id":123,"message":"hello"}"#],
     ));
 
+    let action = "napcat.delete_msg";
     list.push(ActionSpec {
-        action: "napcat.delete_msg",
+        action,
         category: Category::Message,
+        executor: napcat_executor(action),
+        reach: Reach::ExternalWrite,
         summary: "Recall a message by id.",
         params: json!({"message_id": {"type": "number"}}),
         returns: "OneBot response.",
@@ -202,9 +265,12 @@ fn specs_napcat_message(list: &mut Vec<ActionSpec>) {
         destructive: false,
         examples: vec![r#"{"message_id":55555}"#],
     });
+    let action = "napcat.set_msg_emoji_like";
     list.push(ActionSpec {
-        action: "napcat.set_msg_emoji_like",
+        action,
         category: Category::Message,
+        executor: napcat_executor(action),
+        reach: Reach::ExternalWrite,
         summary: "React to a message with an emoji.",
         params: json!({"message_id": {"type": "number"}, "emoji_id": {"type": "string"}}),
         returns: "OneBot response.",
@@ -214,9 +280,12 @@ fn specs_napcat_message(list: &mut Vec<ActionSpec>) {
         destructive: false,
         examples: vec![r#"{"message_id":55555,"emoji_id":"128077"}"#],
     });
+    let action = "napcat.send_poke";
     list.push(ActionSpec {
-        action: "napcat.send_poke",
+        action,
         category: Category::Message,
+        executor: napcat_executor(action),
+        reach: Reach::ExternalWrite,
         summary: "Poke someone.",
         params: json!({"user_id": {"type": "number"}, "group_id": {"type": "number"}}),
         returns: "OneBot response.",
@@ -307,6 +376,8 @@ fn specs_napcat_query(list: &mut Vec<ActionSpec>) {
         list.push(ActionSpec {
             action,
             category: Category::Query,
+            executor: napcat_executor(action),
+            reach: Reach::ExternalRead,
             summary,
             params,
             returns: "OneBot response; see NapCat docs for data fields.",
@@ -338,6 +409,8 @@ fn specs_napcat_request(list: &mut Vec<ActionSpec>) {
         list.push(ActionSpec {
             action,
             category: Category::Request,
+            executor: napcat_executor(action),
+            reach: Reach::ExternalWrite,
             summary,
             params,
             returns: "OneBot response.",
@@ -434,6 +507,8 @@ fn specs_napcat_admin_destructive(list: &mut Vec<ActionSpec>) {
         list.push(ActionSpec {
             action,
             category: Category::Admin,
+            executor: napcat_executor(action),
+            reach: Reach::ExternalWrite,
             summary,
             params,
             returns: "OneBot response.",
@@ -448,63 +523,91 @@ fn specs_napcat_admin_destructive(list: &mut Vec<ActionSpec>) {
 
 fn specs_napcat_file(list: &mut Vec<ActionSpec>) {
     // ---- napcat: file ----
-    for (action, summary, params, example) in [
+    // 查询下载链接与空间只读，受 receive_scopes 约束，无需 approve 确认。
+    // 上传需要 owner intent；只有私聊上传使用目标 QQ，删除则标为破坏性。
+    for (
+        action,
+        summary,
+        params,
+        example,
+        category,
+        requires_owner_intent,
+        scope_field,
+        target_field,
+        destructive,
+    ) in [
         (
             "napcat.upload_group_file",
             "Upload a file to a group.",
             json!({"group_id": {"type": "number"}, "file": {"type": "string", "description": "A VFS path, a public http(s) URL, or base64:// data."}, "name": {"type": "string"}}),
             r#"{"group_id":123,"file":"/data/x.bin","name":"x.bin"}"#,
+            Category::File,
+            true,
+            Some("group_id"),
+            None,
+            false,
         ),
         (
             "napcat.upload_private_file",
             "Upload a file to a friend.",
             json!({"user_id": {"type": "number"}, "file": {"type": "string", "description": "A VFS path, a public http(s) URL, or base64:// data."}, "name": {"type": "string"}}),
             r#"{"user_id":10001,"file":"/data/x.bin","name":"x.bin"}"#,
+            Category::File,
+            true,
+            Some("user_id"),
+            Some("user_id"),
+            false,
         ),
         (
             "napcat.get_group_file_url",
             "Get a group file download URL.",
             json!({"group_id": {"type": "number"}, "file_id": {"type": "string"}}),
             r#"{"group_id":123,"file_id":"abc"}"#,
+            Category::Query,
+            false,
+            Some("group_id"),
+            None,
+            false,
         ),
         (
             "napcat.get_group_file_system_info",
             "Get group file system info.",
             json!({"group_id": {"type": "number"}}),
             r#"{"group_id":123}"#,
+            Category::Query,
+            false,
+            Some("group_id"),
+            None,
+            false,
         ),
         (
             "napcat.delete_group_file",
             "Delete a group file.",
             json!({"group_id": {"type": "number"}, "file_id": {"type": "string"}}),
             r#"{"group_id":123,"file_id":"abc"}"#,
+            Category::File,
+            false,
+            Some("group_id"),
+            None,
+            true,
         ),
     ] {
-        // 取下载链接与查看空间只是读取：归 Query，受 receive_scopes 约束，
-        // approve 模式也不需要主人确认。上传与删除才会改变群文件。
-        let read_only = action.starts_with("napcat.get_");
         list.push(ActionSpec {
             action,
-            category: if read_only {
-                Category::Query
+            category,
+            executor: napcat_executor(action),
+            reach: if category.is_outbound() {
+                Reach::ExternalWrite
             } else {
-                Category::File
+                Reach::ExternalRead
             },
             summary,
             params,
             returns: "OneBot response.",
-            requires_owner_intent: action.starts_with("napcat.upload_"),
-            scope_field: if action.contains("private") {
-                Some("user_id")
-            } else {
-                Some("group_id")
-            },
-            target_field: if action.contains("private") {
-                Some("user_id")
-            } else {
-                None
-            },
-            destructive: action.ends_with("delete_group_file"),
+            requires_owner_intent,
+            scope_field,
+            target_field,
+            destructive,
             examples: vec![example],
         });
     }
@@ -535,6 +638,8 @@ fn specs_napcat_profile(list: &mut Vec<ActionSpec>) {
         list.push(ActionSpec {
             action,
             category: Category::Profile,
+            executor: napcat_executor(action),
+            reach: Reach::ExternalWrite,
             summary,
             params,
             returns: "OneBot response.",
@@ -577,6 +682,8 @@ fn specs_agent(list: &mut Vec<ActionSpec>) {
         list.push(ActionSpec {
             action,
             category: Category::Agent,
+            executor: Executor::Builtin(Builtin::AgentState),
+            reach: Reach::Internal,
             summary,
             params: match action {
                 "agent.quarantine" => json!({
@@ -655,6 +762,8 @@ fn specs_local_media_image(list: &mut Vec<ActionSpec>) {
         list.push(ActionSpec {
             action,
             category: Category::Media,
+            executor: Executor::Builtin(Builtin::Image),
+            reach: Reach::Internal,
             summary,
             params,
             returns: "JSON with the source/output path and image metadata.",
@@ -674,6 +783,8 @@ fn specs_local_net(list: &mut Vec<ActionSpec>) {
     list.push(ActionSpec {
         action: "local.net.download",
         category: Category::Media,
+        executor: Executor::Builtin(Builtin::Download),
+        reach: Reach::ExternalRead,
         summary: "Download an http(s) URL into the VFS. Public hosts only: private and loopback \
                   addresses are refused, redirects are re-checked, and the size is capped. \
                   Small UTF-8 text is stored as a text file, everything else as binary. It does \
@@ -697,6 +808,8 @@ fn specs_api(list: &mut Vec<ActionSpec>) {
     list.push(ActionSpec {
         action: "api.list",
         category: Category::Meta,
+        executor: Executor::Builtin(Builtin::Meta),
+        reach: Reach::Internal,
         summary: "List registered actions, optionally filtered and paginated.",
         params: json!({
             "namespace": {"type": "string"},
@@ -715,6 +828,8 @@ fn specs_api(list: &mut Vec<ActionSpec>) {
     list.push(ActionSpec {
         action: "api.help",
         category: Category::Meta,
+        executor: Executor::Builtin(Builtin::Meta),
+        reach: Reach::Internal,
         summary: "Show one action's schema, returns, gate attributes and examples.",
         params: json!({"action": {"type": "string"}}),
         returns: "JSON object.",
@@ -816,5 +931,89 @@ pub(crate) fn published_view<'a>(
             "message": [{"type": "file", "data": {"file": field("file"), "name": field("name")}}]
         }))),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attributes_agree_with_the_old_prefix_rules() {
+        for spec in specs() {
+            let name = spec.action;
+            let (namespace, rest) = name.split_once('.').unwrap();
+            let expected_executor = match namespace {
+                "napcat" => Executor::Channel {
+                    channel: "napcat",
+                    wire: rest,
+                },
+                "agent" => Executor::Builtin(Builtin::AgentState),
+                "local" => match rest.split_once('.').map(|(segment, _)| segment) {
+                    Some("media") => Executor::Builtin(Builtin::Image),
+                    Some("net") => Executor::Builtin(Builtin::Download),
+                    _ => panic!("no local dispatch for {name}"),
+                },
+                "api" => Executor::Builtin(Builtin::Meta),
+                _ => panic!("no dispatch for {name}"),
+            };
+            assert_eq!(spec.executor, expected_executor, "{name}");
+            let expected_reach = match expected_executor {
+                Executor::Channel { .. } if spec.category.is_outbound() => Reach::ExternalWrite,
+                Executor::Channel { .. } | Executor::Builtin(Builtin::Download) => {
+                    Reach::ExternalRead
+                }
+                Executor::Builtin(_) => Reach::Internal,
+            };
+            assert_eq!(spec.reach, expected_reach, "{name}");
+            if matches!(spec.executor, Executor::Channel { .. }) {
+                assert_eq!(
+                    spec.reach == Reach::ExternalRead,
+                    spec.category == Category::Query,
+                    "{name}"
+                );
+            }
+            let hold_allowed = !name.starts_with("napcat.");
+            assert_eq!(
+                hold_allowed,
+                !matches!(spec.executor, Executor::Channel { .. }),
+                "{name}"
+            );
+            assert_eq!(spec.hold_allowed(), hold_allowed, "{name}");
+
+            // 文件表里有不属于 File 类别的读操作，不能只按类别挑出要比较的条目。
+            if matches!(
+                name,
+                "napcat.upload_group_file"
+                    | "napcat.upload_private_file"
+                    | "napcat.get_group_file_url"
+                    | "napcat.get_group_file_system_info"
+                    | "napcat.delete_group_file"
+            ) {
+                let category = if name.starts_with("napcat.get_") {
+                    Category::Query
+                } else {
+                    Category::File
+                };
+                let (scope, target) = if name.contains("private") {
+                    (Some("user_id"), Some("user_id"))
+                } else {
+                    (Some("group_id"), None)
+                };
+                assert_eq!(spec.category, category, "{name}");
+                assert_eq!(
+                    spec.requires_owner_intent,
+                    name.starts_with("napcat.upload_"),
+                    "{name}"
+                );
+                assert_eq!(
+                    spec.destructive,
+                    name.ends_with("delete_group_file"),
+                    "{name}"
+                );
+                assert_eq!(spec.scope_field, scope, "{name}");
+                assert_eq!(spec.target_field, target, "{name}");
+            }
+        }
     }
 }

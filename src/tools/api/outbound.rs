@@ -283,6 +283,7 @@ pub(super) fn media_net_policy() -> NetPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actions::Executor;
     use crate::vfs::NodeKind;
 
     /// 一个带 `/tmp/a.png`（二进制）与 `/tmp/note.txt`（文本）的临时 VFS。
@@ -433,12 +434,12 @@ mod tests {
         assert!(error.contains("onlinefile"), "{error}");
     }
 
-    /// 注册表里任何声明了文件类参数的 action 都必须出现在 [`FILE_PARAMS`] 里，
+    /// 注册表里声明了文件类参数的渠道动作都必须出现在 [`FILE_PARAMS`] 里，
     /// 否则新增的上传类 action 会绕过内联把字符串直接交给 NapCat。
     #[test]
     fn every_file_param_in_the_registry_is_inlined() {
         for spec in crate::actions::specs() {
-            if spec.namespace() != "napcat" {
+            if !matches!(spec.executor, Executor::Channel { .. }) {
                 continue;
             }
             let Some(params) = spec.params.as_object() else {
