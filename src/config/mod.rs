@@ -648,6 +648,14 @@ mod tests {
     }
 
     #[test]
+    fn a_disabled_qq_monitor_does_not_require_napcat() {
+        let text = "[napcat]\nenabled = false\n\
+                    [[monitor]]\nname = 'wake'\nenabled = false\nsource = { qq = true }\n";
+        let config = SbotConfig::parse(text, &[]).unwrap();
+        config.validate_shape().unwrap();
+    }
+
+    #[test]
     fn timer_every_must_be_at_least_one_minute() {
         let text = r#"
 version = 1

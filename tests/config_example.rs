@@ -24,6 +24,18 @@ fn config_example_is_valid() {
 }
 
 #[test]
+fn config_example_loads_without_napcat() {
+    // 示例里的 at-me monitor 默认关闭；禁用 NapCat 不需要先删掉这个例子。
+    let text = std::fs::read_to_string(EXAMPLE).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("sbot.toml");
+    std::fs::write(&path, text.replace("[napcat]", "[napcat]\nenabled = false")).unwrap();
+
+    let loaded = SbotConfig::load(&path).expect("the example must load without NapCat");
+    assert!(!loaded.config.napcat.enabled);
+}
+
+#[test]
 fn default_config_passes_shape_validation() {
     // 空 compaction_model 等默认值必须可用；曾经默认配置过不了校验。
     let config = SbotConfig::default();

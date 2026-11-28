@@ -248,7 +248,7 @@ pub(in crate::config) fn validate_monitors(
                 format!("duplicate monitor name {:?}", monitor.name),
             ));
         }
-        if !napcat_enabled && monitor.source.qq.is_some() {
+        if !napcat_enabled && monitor.enabled && monitor.source.qq.is_some() {
             errors.push(ConfigError::new(
                 format!("{field}.source.qq"),
                 "needs [napcat].enabled = true",
