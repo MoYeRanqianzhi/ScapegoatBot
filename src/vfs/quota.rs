@@ -81,7 +81,7 @@ impl Quota {
         if self.limits.min_free_bytes == 0 {
             return None;
         }
-        let free = fs2::available_space(storage_path).ok()?;
+        let free = fs4::available_space(storage_path).ok()?;
         (free < self.limits.min_free_bytes).then_some((free, self.limits.min_free_bytes))
     }
 
@@ -154,7 +154,7 @@ impl Quota {
         if self.limits.min_free_bytes == 0 {
             return Ok(());
         }
-        match fs2::available_space(storage_path) {
+        match fs4::available_space(storage_path) {
             Ok(free) if free < self.limits.min_free_bytes => Err(VfsError::DiskFull {
                 need: self.limits.min_free_bytes,
             }),
@@ -191,6 +191,22 @@ mod tests {
         assert!(quota().check_growth(901, 1, 100, 0).is_err());
         assert!(quota().check_growth(0, 2, 0, 1).is_ok());
         assert!(quota().check_growth(0, 3, 0, 1).is_err());
+    }
+
+    #[test]
+    fn disk_shortfall_blocks_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let quota = Quota::new(Limits {
+            min_free_bytes: u64::MAX,
+            ..Limits::default()
+        });
+        let (free, floor) = quota.disk_shortfall(dir.path()).unwrap();
+        assert_eq!(floor, u64::MAX);
+        assert!(free < floor);
+        assert!(matches!(
+            quota.check_disk(dir.path()),
+            Err(VfsError::DiskFull { need: u64::MAX })
+        ));
     }
 
     #[test]

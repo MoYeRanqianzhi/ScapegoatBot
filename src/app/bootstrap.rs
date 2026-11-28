@@ -4,7 +4,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use fs2::FileExt;
 use tracing::{info, warn};
 
 use crate::config::{AuthFile, SbotConfig};
@@ -78,7 +77,7 @@ impl InstanceLock {
             .with_context(|| format!("cannot open lock file {}", path.display()))?;
         let pid_path = path.with_file_name("instance.pid");
 
-        if let Err(error) = file.try_lock_exclusive() {
+        if let Err(error) = file.try_lock() {
             let existing = std::fs::read_to_string(&pid_path).unwrap_or_default();
             anyhow::bail!(
                 "another sbot instance is already running (lock {} held{}): {error}",
@@ -102,7 +101,7 @@ impl InstanceLock {
 
 impl Drop for InstanceLock {
     fn drop(&mut self) {
-        let _ = FileExt::unlock(&self.file);
+        let _ = self.file.unlock();
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(self.path.with_file_name("instance.pid"));
     }
@@ -158,4 +157,29 @@ pub(super) async fn terminate_signal() {
 #[cfg(not(unix))]
 pub(super) async fn terminate_signal() {
     std::future::pending::<()>().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_instance_cannot_lock_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("instance.lock");
+        let first = InstanceLock::acquire(&path).unwrap();
+
+        let error = InstanceLock::acquire(&path)
+            .err()
+            .expect("a second instance must not acquire a held lock");
+        let prefix = format!(
+            "another sbot instance is already running (lock {} held by pid {}): ",
+            path.display(),
+            std::process::id()
+        );
+        assert!(error.to_string().starts_with(&prefix), "{error}");
+
+        drop(first);
+        assert!(InstanceLock::acquire(&path).is_ok());
+    }
 }

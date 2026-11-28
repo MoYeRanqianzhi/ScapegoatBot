@@ -57,8 +57,8 @@ hkdf = "0.12"
 sha2 = "0.10"
 # 密钥材料的密码学安全随机源。
 getrandom = "0.4"
-# 单实例文件锁。
-fs2 = "0.4"
+# 查询 VFS 所在文件系统的可用空间；文件锁使用标准库。
+fs4 = { version = "1.1.0", default-features = false }
 # 定位用户主目录（~/.sbot）。
 dirs = "6"
 # 过滤器正则（sbot.toml 的 [filter].ignore_patterns）。

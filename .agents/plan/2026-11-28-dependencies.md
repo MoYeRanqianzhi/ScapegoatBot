@@ -1,7 +1,7 @@
 # 依赖迁移
 
-目标：用 jiff 替代停止维护的 chrono；用标准库的文件锁与 home 目录、fs4 的可用空间查询替代
-fs2 和 dirs；按范围升级 HKDF/SHA-2 与 rustix。
+目标：用 jiff 替代停止维护的 chrono；用标准库的文件锁和 fs4 的可用空间查询替代 fs2；
+保留 dirs 的主目录解析；按范围升级 HKDF/SHA-2 与 rustix。
 
 用户决定（2026-11-28）：“既然不支持了那么这个库一定不能用，所以更换是必须的”。
 
@@ -66,3 +66,29 @@ fs2 和 dirs；按范围升级 HKDF/SHA-2 与 rustix。
   固定纽约时区验证 `at` 跨缺口到 03:00、`cron` 回拨只取较早一次；`every` 跨 DST 仍是 24 小时。
   归档只按本地月批量淘汰：回退 N×24 小时后取其本地月份，只清理严格更早的完整月份，
   不删当前月。超长的年龄下限落在可表示范围之前时，不会溢出或提前删除有效月。
+- 2026-11-28 Codex：第一部分在 `5978888` 提交。该提交的格式检查、`clippy --locked --all-targets
+  -- -D warnings`、OneBot 一天边界测试通过；`fn_len.py 100` 仅列原有 `build_agent`。
+  `chrono` 的全词搜索无匹配；普通子串搜索留下 `synchronous` / `chronological`，与依赖无关。
+- 2026-11-28 Codex：第二部分开始前核对 home 目录。在 Windows，锁定的 dirs 6.0.0
+  `src/win.rs:5` 经 dirs-sys 0.5.0 `src/lib.rs:150–173` 读系统 `FOLDERID_Profile`，不跟随
+  `USERPROFILE`。临时测试只覆盖子进程的 `USERPROFILE`、不设 `SBOT_HOME`；`dirs::home_dir()`
+  忽略覆盖，`std::env::home_dir()` 使用覆盖，现有 `SbotPaths::discover`（`src/paths.rs:33`）
+  仍选系统 profile 下的 `.sbot`，两个 `~` 展开分支（`:117`、`:119`）也走系统 profile。
+  直接替换会让这些 Windows 环境选择不同的用户数据目录，和 brief 的等价前提不符。按规则在第二
+  部分写码前停止，源码探针已逐字节恢复，清单和锁文件仍是第一部分提交；待负责人明确是否接受。
+- 2026-11-28 Codex：核对第一部分锁文件全部 314 个 registry 包的清单，只有 `option-ext 0.2.0`
+  标为 `MPL-2.0`。它仍在当前依赖树里；第二部分完成前不需要更新许可证注释。
+- 2026-11-28 Codex：恢复临时 Windows 路径探针后，对 `5978888` 的代码跑完整 Windows
+  `cargo test --locked --all-targets`，退出 0：按目标 614、0、6、0、7、4、2、0 条通过；
+  合计 633 通过、0 失败、2 忽略。未运行未提交的第二、三部分，也未跑离线 `cargo-deny`。
+- 2026-11-28 负责人（修订 4）：保留 `dirs` 及 `src/paths.rs` 原样，不升版本。上面的子进程探针证明，
+  只改 `USERPROFILE` 且未设 `SBOT_HOME` 时，标准库会换目录，而 `dirs` 仍使用已注册的 Windows profile；
+  无人值守进程升级时不能误用一套空的 `~/.sbot`。`dirs` 仍在维护，体积不足以成为改变解析方式的理由。
+  第二部分只把文件锁移入标准库、磁盘可用空间改用 fs4；锁文件只检查移除 `fs2`、`winapi`。
+- 2026-11-28 Codex：`fs4 1.1.0` 的 `src/lib.rs:212` 导出顶层 `available_space<P: AsRef<Path>>`
+  （返回 `std::io::Result<u64>`），Unix 和 Windows 都不需要 `sync` 或其他特性。只更换两个磁盘查询符号，
+  查询失败仍是未知、放行写入。锁文件新增 fs4，移除 fs2 和整个 winapi 分支，其他包版本不变；
+  `dirs` 链上的 `option-ext` 仍是原来的 MPL-2.0 包。fs4 在 Unix 也依赖 rustix，第三部分更新的不再只是测试依赖。
+- 2026-11-28 Codex：第二部分 Windows 全目标测试 635 通过、0 失败、2 忽略；两个新测试分别验证
+  同一文件锁的冲突/PID 提示与释放，以及查到磁盘空间不足时拒绝写入。格式和 Clippy 通过，函数长度
+  检查仍只列原有 `build_agent`。`src/paths.rs` 与基线无差异，`dirs` 清单及锁定版本不变。
