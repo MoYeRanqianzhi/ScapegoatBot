@@ -160,6 +160,85 @@ NapCat 是内置的一个 `Channel` 实现（现在的 `src/qq/` 整体搬到它
 这一步改动面最大（`ChatId` 从 `Copy` 的两个整数变成带字符串的结构，24 个文件），也是唯一
 需要认真做数据兼容的一步。
 
+### 4a. 渠道抽象的细节设计（步骤 E，2026-11-29 补，动手前必须先读）
+
+E 是唯一要改数据模型的一步。目标是**接一个非 QQ 渠道时不用碰任何存量数据**：现有部署升级后
+磁盘上的东西一个字节都不用迁，所有 QQ 的写法照旧。
+
+**会话标识。**
+
+```rust
+/// 会话标识：哪个渠道、群还是私聊、渠道里的 id。
+pub struct ChatId {
+    pub channel: ChannelName,   // 小写字母数字下划线，最多 32 个字符；NapCat 是 "qq"
+    pub kind: ChatKind,         // Group | Private
+    pub id: String,             // 渠道里的 id，原样保存；QQ 是十进制数字
+}
+```
+
+- 不再是 `Copy`：164 处 `ChatId::Group/Private` 与 25 个文件要改。`ChannelName` 用一个小的
+  `Arc<str>` 包装（或 interned `&'static str`），克隆便宜。
+- **文本形式**：QQ 的 `group:<n>` / `private:<n>` 不变；其它渠道 `<channel>/group:<id>`、
+  `<channel>/private:<id>`。`parse` 认这两种写法：没有 `/` 的就是 QQ。`<id>` 不允许含空白、`/`、
+  `:`（渠道自己的 id 里有这些字符时由适配器转义；协议里写明）。
+- **serde 形式**（归档负载里的 `chat` 字段）：QQ 仍写成 `{"kind":"group","id":42}`（数字 id，
+  不带 `channel`）；其它渠道写 `{"channel":"x","kind":"group","id":"abc"}`。读取时没有 `channel`
+  的就是 QQ，`id` 接受数字或字符串。这样旧归档原样可读，QQ 的新行与旧行逐字节相同。
+- **存储**：`messages.chat` 列存的就是文本形式（QQ 照旧）。消息文件路径：QQ 照旧
+  `messages/groups/<gid>/…`；其它渠道 `messages/<channel>/groups/<id>/…`（文件头多一个
+  `channel` 字段，QQ 的文件头不写）。VFS 的 `/messages/...` 视图同样分出 `/messages/<channel>/`。
+  不需要数据库迁移（列类型不变）；如果实现中发现要迁移，迁移只追加、并且写明。
+- `receive_scopes` / `send_scopes` / monitor 的 `event.chat` 匹配的都是文本形式，QQ 的配置不用改；
+  `*` 仍然匹配所有渠道。
+
+**身份。** `owner_qq` / `master_qq` 只属于 QQ 渠道，配置键不改名（`[agent].owner_qq` 等）。
+其它渠道在 `[[adapters]]` 里写自己的主人：
+
+```toml
+[[adapters]]
+name = "tg"
+channel = true
+owner = "123456789"      # 渠道里的用户 id；不写 = 这个渠道里没有主人（没有 owner intent）
+notify = "123456789"     # 可选：给主人发通知用的私聊对象；不写 = 这个渠道不发通知
+```
+
+owner intent、主人保护、`wake-on-owner` 都按“这条消息所在渠道的主人”判断：`TurnEvidence`
+带上渠道；`Sender` 的 `qq: Option<u64>` 改成 `id: Option<String>`（QQ 的 serde 形式照旧写
+`qq` 数字，读取兼容）。`master_qq` 的通知（hold、可疑内容上报）仍只走 QQ；没有 QQ 时走第一个
+配了 `notify` 的渠道，都没有就只写日志。
+
+**渠道适配器的协议**（在步骤 C 的 v1 协议上加，协议版本 2）：
+
+- `describe` 的结果多 `"channel": {"name": "...", "self_id": "...", "segments": ["text","image",...]}`；
+  只有配置里 `channel = true` 的适配器才会被当作渠道（describe 里声明了但配置没开的，告警后忽略）。
+- 适配器主动发 `{"method":"event","params":{...}}`（没有 `id`）。`params` 是归一化后的消息：
+  `{"kind":"message","chat":{"kind":"group","id":"abc"},"message_id":"...","sender":{"id":"...","name":"..."},"time":1764400000,"segments":[...]}`。
+  `message_id` 是字符串；存储层的 `message_id INTEGER` 只给 QQ 用，其它渠道的消息 id 存在一列
+  新的文本列里——**这是 E 唯一可能需要的迁移**，实现前先确认（也可以对外部 id 做稳定的 63 位哈希
+  放进现有整数列，代价是 `get_msg` 一类按 id 反查要多一张映射表；两个方案实现时二选一并记录）。
+- 发消息仍是普通 action（`<adapter>.send` 之类，由适配器自己 describe），`Executor::Adapter`
+  的渠道动作在策略上等同 `Executor::Channel`：hold 拒绝、发送范围、门禁、BeforeSend 改写都适用
+  （`blocked_in_hold` 对渠道适配器无意义，恒为拒绝）。
+- 时间戳按 NapCat 事件时间的同一套规则校验（缺失、越界、超前一天以上 → 收到的时刻；见
+  [`memory/time-handling.md`](../memory/time-handling.md)）。
+- `segments` 用和 QQ 相同的类型名（`text`、`image`、`at`、`reply`、`file`…）；渠道不支持的类型
+  在 describe 的 `segments` 里不列，发送前按它检查。
+
+**不做的**：多个 QQ 账号（NapCat 仍只有一个）；渠道之间转发消息的特殊支持（按普通动作处理，
+受 owner intent 约束）；已读标记在非 QQ 渠道上的对应物（适配器可以自己提供 action）。
+
+**分步**（E 太大，拆成三个可单独合并的提交）：
+
+1. E1 `ChatId` / `Sender` 换成带渠道的结构，只有 QQ 一个渠道。纯重构：存储、配置、VFS 路径、
+   提示词全部不变；用旧归档样本与旧配置做的测试证明这一点。
+2. E2 身份按渠道：`TurnEvidence` 带渠道，owner/notify 从 `[[adapters]]` 读取；QQ 行为不变。
+3. E3 渠道适配器：协议 v2、事件进队列、存储路径、`api.list` 里渠道动作的属性；示例渠道适配器
+   （放在 `skills/sbot-adapters/references/` 下，和动作适配器的示例一样随 `sbot docs` 发布，
+   用 stdin 模拟收消息）与集成测试；skill。
+
+每一步的验证：全部现有测试不改而通过；E1 另加“旧归档 / 旧配置逐字节不变”的测试；E3 用示例
+适配器跑一个完整回合（收到消息 → 回合 → 调用它的发送动作）。
+
 ### 5. NapCat 可以禁用
 
 `[napcat].enabled = false`（默认 `true`）。没有任何渠道时：
@@ -207,7 +286,7 @@ A – D 各自都能独立发版、独立验证。E 值得单独再写一份设�
 
 - A：新增“属性与旧前缀规则等价”的测试；全部现有测试不改而通过。
 - B：`tests/source_hygiene.rs` 加一条——源码、提示词、skill 里不再出现 `local.` 开头的动作名。
-- C：仓库里放一个二十行的示例适配器（`examples/`），集成测试起它、`describe`、`call`，并断言
+- C：仓库里放一个示例适配器（现在是 `skills/sbot-adapters/references/adapter_echo.py`），集成测试起它、`describe`、`call`，并断言
   没声明属性的动作按最严处理、配置放宽属性会被拒绝。
 - D：集成测试在 `[napcat].enabled = false` 下启动，`sbot chat` 能跑完一个回合，`api.list`
   里没有渠道动作，静态提示词里没有 QQ 发送的段落。
@@ -358,3 +437,21 @@ A – D 各自都能独立发版、独立验证。E 值得单独再写一份设�
   两条实际使用 Windows 命名管道的连接证实等待期间 `Status` 能完成。Windows 全量 671 通过、0 失败、2 个在线测试
   忽略；格式、Clippy、长度检查通过（只报原 `build_agent`）。`control` / `ipc` 记忆中的本地传输与旧验收命令仍正确，
   不改；README、skills 需说明新的等待模式，交给负责人。不在本步改 NapCat 启动条件。
+- 2026-11-29 负责人：C 收尾。复审时发现两处 C 初版的问题，交给 Codex 修：崩溃后的适配器在
+  `api.list` / `api.help` 里只显示 failed、动作消失，模型按发现流程永远走不到“下次调用时重启”
+  （`bfcdf45`）；宿主机上没有任何办法确认适配器起来了（`77cb86e`：`sbot status` 的
+  `agent.adapters` 与 `adapter ready` 日志，同时保留 `qq` 给 E 的 NapCat 渠道名）。
+- 2026-11-29 负责人：适配器 skill `sbot-adapters`（`26742d8`）。示例从 `examples/` 挪进
+  `skills/sbot-adapters/references/adapter_echo.py`：只有放在 skill 里，`sbot docs --export` 才会把它
+  一起带走，而 `tests/adapters.rs` 直接 `include_str!` 这一份，示例与测试不会分叉。示例的读写循环
+  改成任何异常都回 `error`：第一次盲测里子代理照示例写网络请求，设备一离线进程就崩。skill 用两个
+  不带上下文的子代理按文档实际做了一遍（Python 控制智能插座、Node.js 触发耗时备份），两次都写出了
+  能用的适配器并手测通过；它们指出的 20 多处含糊或缺失按条改进了 skill（耗时任务、手测间隔、
+  owner intent 的边界、hold 的粒度、定时调用、env 遮蔽范围、进程怎样被结束）。
+- 2026-11-29 负责人：步骤 D 的前提问题。`sbot chat` 不在终端上打印回答，没有 NapCat 时主人就完全
+  看不到 agent 说了什么，所以 D 之前先做了 `sbot chat --wait`（`a4a2c04`）。D 的任务书已按适配器与
+  `--wait` 修订（无渠道的 API 描述带适配器段落，无渠道提示词说明回答在控制通道上读、monitor 回合
+  的发现怎么交给主人）。复审 `--wait` 时发现连上一个端点后遇到 `wrong_instance`（另一个实例，什么都
+  没执行）不再试下一个端点，Unix 上多实例共用 `XDG_RUNTIME_DIR` 时会失败；并入 D 的第一个提交修。
+- 2026-11-29 负责人：E 的细节设计补进上面的第 4a 节（原稿写于 C 合并前，改了两处：时间戳规则的
+  出处，示例渠道适配器放进 skill）。
